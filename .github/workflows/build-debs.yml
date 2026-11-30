@@ -13,14 +13,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: job-${{ github.run_id }}-${{ github.run_attempt }}/src
-      - name: Package the supplied runtime and models
+      - name: Build the locked runtime and model packages
         run: |
           set -eu
           sudo apt-get update
-          sudo apt-get install -y rknpu2-rk356x
+          sudo apt-get install -y curl python3 dpkg-dev binutils patchelf rknpu2-rk356x
           mkdir -p out/debs
-          packaging/speech-runtime/build-deb.sh "$SPEECH_SDK" "$SPEECH_VERSION" out/debs
-          packaging/voice-models/build-deb.sh "$MODEL_ROOT" "$MODEL_VERSION" out/debs
+          packaging/speech-runtime/build-deb.sh out/debs
+          packaging/voice-models/build-deb.sh out/debs
           sudo apt-get install -y ./out/debs/microduck-speech-runtime*.deb
           sudo apt-get build-dep -y .
       - name: Build the native multi-binary source

@@ -1,5 +1,4 @@
 tar-ignore
-tar-ignore=tools/radio-audit/results
 tar-ignore=*.img
 tar-ignore=*.img.xz
 tar-ignore=*.tar.zst

@@ -43,7 +43,7 @@ jobs:
         run: sudo image/build-from-official-rootfs.sh out/runtime out
       - name: Build with rsdk
         if: inputs.route == 'rsdk-cli'
-        run: image/rsdk/build.sh "$RSDK_CHECKOUT" out/runtime out
+        run: image/rsdk/build.sh out/runtime out
       - uses: actions/upload-artifact@v4
         with:
           name: microduck-${{ inputs.route }}

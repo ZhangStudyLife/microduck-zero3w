@@ -1,9 +1,11 @@
 # 语音运行库
 
-在与目标一致的 Bookworm arm64 构建机上安装 dpkg-dev、binutils、patchelf、Radxa 的 rknpu2-rk356x 及其余运行依赖。输入一个明确的 SDK 目录，包含同一构建的 include/c-api.h、include/onnxruntime_c_api.h（支持 API 20）、头文件所引用的其他头，以及 lib/ 下完整的 arm64 共享库和相对符号链接。使用经板端验证并支持所选 RKNN 后端的 Sherpa 构建。版本参数标识这组实际二进制和头文件。
+在 Debian Bookworm arm64 构建机安装 curl、python3、dpkg-dev、binutils、patchelf 和 Radxa 的 rknpu2-rk356x，然后从项目根目录执行：
 
 ```sh
-packaging/speech-runtime/build-deb.sh /srv/microduck/sdk 1.0.0 /srv/microduck/debs
+packaging/speech-runtime/build-deb.sh /srv/microduck/debs
 ```
 
-运行包保留供应商 SONAME 和链接名，包内 DEBIAN/symbols 记录实际导出符号及 SDK 精确版本。私有库通过 $ORIGIN 查找同目录依赖。开发包提供头文件和 microduck-speech-runtime.pc。构建主项目之前同时安装这两个包。独立 CMake 开发也可传入 -DMICRODUCK_SPEECH_RUNTIME_DIR=/srv/microduck/sdk。
+runtime.lock 固定 Sherpa-ONNX 2.0.3 RKNN、配套 ONNX Runtime 1.28.2 和包版本。脚本校验两份归档，再校验三个共享库、Sherpa C 头及 ONNX Runtime 的全部 18 个头文件。onnxruntime_c_api.h 在 Linux 下还引用 onnxruntime_error_code.h 和 onnxruntime_ep_c_api.h。
+
+运行包保留供应商 SONAME，通过 $ORIGIN 查找同目录依赖。DEBIAN/symbols 记录实际导出符号和精确软件包版本。开发包提供经校验的头文件及 microduck-speech-runtime.pc。安装两个包后即可通过 pkg-config 构建主项目。

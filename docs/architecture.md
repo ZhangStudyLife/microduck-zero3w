@@ -42,13 +42,24 @@ BSP 将三个自定义 DTBO 安装到 /boot/dtbo，并启用清单中的五个�
 
 Sherpa-ONNX、ONNX Runtime、匹配头文件、模型权重通过三个独立包提供。公有库位于 Debian multiarch 库目录，供应商运行库位于该目录的 microduck/ 子目录。安装的可执行文件使用目标架构对应的 RPATH。
 
+## 外部构建输入
+
+| 锁文件 | 固定的输入 | 校验依据 |
+| --- | --- | --- |
+| [image/base.lock](../image/base.lock) | Radxa rsdk-b1 官方 KDE 基础镜像资产 | 下载 URL 与 SHA-512 |
+| [image/rsdk/rsdk.lock](../image/rsdk/rsdk.lock) | CLI 镜像使用的 rsdk 源码 | 仓库、commit 及该提交记录的子模块 |
+| [packaging/speech-runtime/runtime.lock](../packaging/speech-runtime/runtime.lock) | Sherpa-ONNX 2.0.3 RKNN 与 ONNX Runtime 1.28.2 | 包版本、下载 URL、归档及库和头文件的 SHA-256 |
+| [packaging/voice-models/manifest.json](../packaging/voice-models/manifest.json) | 唤醒模型、VAD 和仓库内的唤醒词 | 包版本、上游 URL、归档及每个安装文件的 SHA-256 |
+
 ## Bookworm arm64 构建准备
 
-1. 使用干净的 Linux 源码检出、Debian Bookworm 和 Radxa 对应软件源。在保存 SD 恢复数据的 Windows 工作区只做源码管理。Git 和 Debian 原生源码归档均排除 tools/radio-audit/results。
-2. 用 `packaging/speech-runtime/build-deb.sh SDK VERSION DEBS_DIR` 处理板端匹配的 arm64 运行库及头文件。用 `packaging/voice-models/build-deb.sh MODEL_ROOT VERSION DEBS_DIR` 从实机授权可用的模型集打包。MODEL_ROOT 下的 voice/、asr/ 相对路径见 manifest.json。该包包含 KWS 和 VAD；各本地 ASR 识别器的声学模型和 tokens.txt 按使用的 profile 另行放入 asr/。
-3. 安装自己生成的 runtime 和 runtime-dev，再按 debian/control 安装构建依赖。构建包一次生成十个主包。部署前将主包、runtime 和 models 放入同一个可解析的 APT 仓库。
+1. 在 Debian Bookworm arm64 构建机配置 Debian 和 Radxa 软件源，安装 curl、python3、dpkg-dev、binutils、patchelf 和 rknpu2-rk356x。
+2. 运行以下两个脚本下载并校验锁定输入，在同一输出目录生成 runtime、runtime-dev 和 models。模型包包含 KWS、Silero VAD 和三个自定义唤醒词文本；使用本地 ASR profile 时另行配置其声学模型和 tokens.txt。
+3. 安装 runtime 和 runtime-dev 及主包构建依赖，再构建十个主包。部署时将主包、runtime 和 models 放入同一 APT 源。
 
 ```sh
+packaging/speech-runtime/build-deb.sh /srv/microduck/debs
+packaging/voice-models/build-deb.sh /srv/microduck/debs
 sudo apt install /srv/microduck/debs/microduck-speech-runtime*.deb
 sudo apt build-dep .
 dpkg-buildpackage -us -uc -b
@@ -76,8 +87,8 @@ MICRODUCK_BUILD_BSP、CAM、IMU、GAMEPAD、VOICE、VIEW、TOOLS 使用相同的
 ## 镜像与 CI
 
 - 路线 B 在具备 systemd-nspawn、guestfish、gdisk、parted、xz、dpkg-scanpackages 和网络访问的 Linux arm64 主机上执行 `sudo image/build-from-official-rootfs.sh DEBS_DIR OUTPUT_DIR`。准备容纳 rootfs、未压缩 tar 和磁盘镜像的临时空间。脚本按 base.lock 下载、校验两个实际输入，在独立 rootfs 中安装元包，使用官方分区和 bootloader 配方生成压缩镜像。此路线保留 KDE 软件包，默认进入 multi-user.target。
-- 路线 C 在配置好的 rsdk 开发环境执行 `image/rsdk/build.sh RSDK_CHECKOUT DEBS_DIR OUTPUT_DIR`，从 bookworm cli 生成无桌面镜像。两条路线均使用当前可用的 Debian/Radxa 依赖仓。
-- 两个 GitHub Actions 流程均手动触发。包构建 runner 标签为 Linux、ARM64、microduck-bookworm，预装 dpkg-dev、binutils、patchelf、python3，并提供 SPEECH_SDK、SPEECH_VERSION、MODEL_ROOT、MODEL_VERSION。镜像 runner 使用 microduck-image 标签，在路线 C 提供 RSDK_CHECKOUT 及 rsdk 环境。需要相应的非交互 sudo 权限。镜像流程读取指定包构建 run 的 artifact。
+- 路线 C 在配置好的 rsdk 开发环境执行 `image/rsdk/build.sh DEBS_DIR OUTPUT_DIR`，按 rsdk.lock 浅检出源码并初始化子模块，从 bookworm cli 生成无桌面镜像。两条路线均使用当前可用的 Debian/Radxa 依赖仓。
+- 两个 GitHub Actions 流程均手动触发。包构建 runner 标签为 Linux、ARM64、microduck-bookworm，通过锁文件获取语音依赖。镜像 runner 使用 microduck-image 标签，路线 C 需预装 rsdk 构建工具。需要相应的非交互 sudo 权限。镜像流程读取指定包构建 run 的 artifact。
 - 板端验收顺序为安装元包、重启、核对八个 overlay 与串口、检查五个 unit，再测试手柄输入/振动、IMU 高速流、摄像头推流/保存、语音唤醒和 ASR 切换、网页资源与控制接口。配置密钥和实际识别模型后验证云端及本地识别。
 
 [Radxa rsdk-b1 发行页](https://github.com/radxa-build/radxa-zero3/releases/tag/rsdk-b1) · [rsdk 构建说明](https://radxaos-sdk.github.io/rsdk/cmd/rsdk-build.html)

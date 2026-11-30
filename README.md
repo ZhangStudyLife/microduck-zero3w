@@ -18,6 +18,17 @@ systemctl status microduck-{cam,imu,gamepad,voice,view}
 
 网页调试台使用板子局域网 IPv4 地址的 8080 端口。语音云端识别的密钥由管理员写入 /etc/microduck/secrets.env。
 
+## 构建输入
+
+| 锁文件 | 固定的输入 | 校验依据 |
+| --- | --- | --- |
+| [image/base.lock](image/base.lock) | Radxa rsdk-b1 官方 KDE 基础镜像资产 | 下载 URL 与 SHA-512 |
+| [image/rsdk/rsdk.lock](image/rsdk/rsdk.lock) | CLI 镜像使用的 rsdk 源码 | 仓库、commit 及该提交记录的子模块 |
+| [packaging/speech-runtime/runtime.lock](packaging/speech-runtime/runtime.lock) | Sherpa-ONNX 2.0.3 RKNN 与 ONNX Runtime 1.28.2 | 包版本、下载 URL、归档及库和头文件的 SHA-256 |
+| [packaging/voice-models/manifest.json](packaging/voice-models/manifest.json) | 唤醒模型、VAD 和仓库内的唤醒词 | 包版本、上游 URL、归档及每个安装文件的 SHA-256 |
+
+两个语音打包脚本各接收一个输出目录，CLI 制镜脚本接收本地 deb 目录和输出目录。首次构建需联网获取锁定的上游文件。[构建步骤](docs/architecture.md#bookworm-arm64-构建准备)
+
 ## S288 C++ 驱动
 
 接口：S288Bus::open、close、exchange。

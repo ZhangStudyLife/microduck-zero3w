@@ -1,9 +1,9 @@
 #!/bin/sh
 set -eu
+umask 022
 
-sdk=$(realpath "${1:?usage: build-deb.sh SDK VERSION OUTPUT_DIR}")
-version=${2:?missing runtime version}
-out=$(realpath -m "${3:?missing output directory}")
+here=$(dirname "$(realpath "$0")")
+out=$(realpath -m "${1:?usage: build-deb.sh OUTPUT_DIR}")
 mkdir -p "$out"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -19,12 +19,9 @@ lib=/usr/lib/$triplet/microduck
 inc=/usr/include/microduck-speech-runtime
 pc=$dev/usr/lib/$triplet/pkgconfig
 mkdir -p "$rt$lib" "$rt/DEBIAN" "$dev$inc" "$dev/DEBIAN" "$pc"
-test -f "$sdk/include/c-api.h"
-test -f "$sdk/include/onnxruntime_c_api.h"
-test -f "$sdk/lib/libsherpa-onnx-c-api.so"
-test -f "$sdk/lib/libonnxruntime.so"
-cp -a "$sdk/include/." "$dev$inc/"
-cp -a "$sdk"/lib/*.so* "$rt$lib/"
+version=$(python3 "$here/../fetch-locked.py" "$here/runtime.lock" sdk)
+cp -a sdk/include/. "$dev$inc/"
+cp -a sdk/lib/. "$rt$lib/"
 
 cat > debian/control <<EOF
 Source: $name
