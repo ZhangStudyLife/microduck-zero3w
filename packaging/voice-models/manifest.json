@@ -1,0 +1,28 @@
+{
+  "files": [
+    "voice/tcn_friday/melspectrogram.onnx",
+    "voice/tcn_friday/hey_friday.onnx",
+    "asr/silero_vad.onnx",
+    "asr/silero_vad.rknn",
+    "voice/sherpa_en/tokens.txt",
+    "voice/sherpa_en/keywords.txt",
+    "voice/sherpa_en/encoder-epoch-12-avg-2-chunk-16-left-64.onnx",
+    "voice/sherpa_en/encoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+    "voice/sherpa_en/decoder-epoch-12-avg-2-chunk-16-left-64.onnx",
+    "voice/sherpa_en/decoder-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+    "voice/sherpa_en/joiner-epoch-12-avg-2-chunk-16-left-64.onnx",
+    "voice/sherpa_en/joiner-epoch-12-avg-2-chunk-16-left-64.int8.onnx",
+    "voice/sherpa_zhen/tokens.txt",
+    "voice/sherpa_zhen/keywords.txt",
+    "voice/sherpa_zhen/encoder-epoch-13-avg-2-chunk-8-left-64.onnx",
+    "voice/sherpa_zhen/encoder-epoch-13-avg-2-chunk-8-left-64.int8.onnx",
+    "voice/sherpa_zhen/decoder-epoch-13-avg-2-chunk-8-left-64.onnx",
+    "voice/sherpa_zhen/joiner-epoch-13-avg-2-chunk-8-left-64.onnx",
+    "voice/sherpa_zhen/joiner-epoch-13-avg-2-chunk-8-left-64.int8.onnx",
+    "voice/sherpa_zhen/encoder-epoch-13-avg-2-chunk-16-left-64.onnx",
+    "voice/sherpa_zhen/encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx",
+    "voice/sherpa_zhen/decoder-epoch-13-avg-2-chunk-16-left-64.onnx",
+    "voice/sherpa_zhen/joiner-epoch-13-avg-2-chunk-16-left-64.onnx",
+    "voice/sherpa_zhen/joiner-epoch-13-avg-2-chunk-16-left-64.int8.onnx"
+  ]
+}

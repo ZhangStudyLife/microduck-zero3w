@@ -1,0 +1,17 @@
+[Unit]
+Description=Friday voice wake-word gateway
+After=network.target sound.target
+
+[Service]
+User=microduck
+Group=microduck
+RuntimeDirectory=microduck/voice
+RuntimeDirectoryMode=0750
+UMask=0007
+EnvironmentFile=-/etc/microduck/secrets.env
+ExecStart=/usr/libexec/microduck/fridayd live
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

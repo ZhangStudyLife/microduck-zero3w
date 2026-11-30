@@ -1,0 +1,3 @@
+usr/libexec/microduck/camd
+usr/bin/camctl
+etc/microduck/cam.conf

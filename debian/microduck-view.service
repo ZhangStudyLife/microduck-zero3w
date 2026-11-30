@@ -1,0 +1,18 @@
+[Unit]
+Description=MicroDuck web debug console
+Wants=microduck-imu.service microduck-gamepad.service microduck-cam.service microduck-voice.service
+After=microduck-imu.service microduck-gamepad.service microduck-cam.service microduck-voice.service
+
+[Service]
+User=microduck
+Group=microduck
+RuntimeDirectory=microduck/view
+RuntimeDirectoryMode=0750
+UMask=0007
+ExecStart=/usr/libexec/microduck/microduck-view
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

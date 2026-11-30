@@ -1,0 +1,6 @@
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(VIEW REQUIRED IMPORTED_TARGET libevent json-c libsrtp2)
+add_executable(microduck-view src/web.cpp src/cam_stream.cpp src/cam_webrtc.cpp)
+target_link_libraries(microduck-view PRIVATE microduck_ipc PkgConfig::VIEW OpenSSL::SSL OpenSSL::Crypto ZLIB::ZLIB)
+install(TARGETS microduck-view DESTINATION ${daemon_dir})
+install(DIRECTORY static DESTINATION ${CMAKE_INSTALL_DATADIR}/microduck/view)

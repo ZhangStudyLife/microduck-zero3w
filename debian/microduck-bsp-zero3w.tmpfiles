@@ -1,0 +1,5 @@
+# Atomic saves require directory write permission for the service UID alone.
+d /etc/microduck 1750 root microduck -
+a+ /etc/microduck - - - - u:microduck:rwx
+# Both micctl and fridayd can be the first opener of the shared audio ring.
+f /dev/shm/microduck_mic_MicroDuck 0660 microduck microduck -

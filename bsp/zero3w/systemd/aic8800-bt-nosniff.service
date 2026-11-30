@@ -1,0 +1,13 @@
+[Unit]
+Description=Disable BR/EDR Sniff link policy on AIC8800 hci0
+BindsTo=bluetooth.service
+After=bluetooth.service rsetup-hciattach@ttyS1.service
+Before=microduck-gamepad.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/microduck/bsp/aic8800-disable-sniff
+RemainAfterExit=yes
+
+[Install]
+WantedBy=bluetooth.service

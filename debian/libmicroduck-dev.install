@@ -1,0 +1,3 @@
+usr/lib/*/libmicroduck_*.so
+usr/include/microduck
+usr/lib/*/cmake/MicroDuck

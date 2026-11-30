@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+if [ "$1" = configure ] && [ -f /etc/microduck/voice.conf ]; then
+    chown -h microduck:microduck /etc/microduck/voice.conf
+fi
+
+#DEBHELPER#

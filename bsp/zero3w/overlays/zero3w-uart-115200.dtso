@@ -1,0 +1,12 @@
+/dts-v1/;
+/plugin/;
+
+/ {
+    compatible = "radxa,zero3w-aic8800ds2";
+    fragment@0 {
+        target-path = "/fiq-debugger";
+        __overlay__ {
+            rockchip,baudrate = <115200>;
+        };
+    };
+};

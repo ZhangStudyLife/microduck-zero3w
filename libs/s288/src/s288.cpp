@@ -1,0 +1,180 @@
+#include <microduck/s288.hpp>
+#include <cmath>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
+#include <unistd.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <asm/termbits.h>
+#include <linux/spi/spidev.h>
+namespace {
+constexpr double pi = 3.141592653589793;
+using Clock = std::chrono::steady_clock;
+uint32_t get(const uint8_t* p, int n) {
+    uint32_t v = 0;
+    for (int i = 0; i < n; ++i) v |= uint32_t(p[i]) << (8*i);
+    return v;
+}
+void put(uint8_t* p, uint32_t v, int n) {
+    for (int i = 0; i < n; ++i) p[i] = uint8_t(v >> (8*i));
+}
+int64_t signed_get(const uint8_t* p, int n) {
+    uint32_t v = get(p,n);
+    return (v & (uint32_t(1) << (8*n-1))) ? int64_t(v)-(int64_t(1) << (8*n)) : v;
+}
+uint32_t crc(const uint8_t* p, int n) {
+    uint32_t v = 0xffffffff;
+    for (int i = 0; i < n; i += 4) {
+        v ^= get(p+i,4);
+        for (int bit = 0; bit < 32; ++bit) v = (v << 1) ^ ((v & 0x80000000) ? 0x04c11db7 : 0);
+    }
+    return v;
+}
+bool fits(double v, double scale, double low, double high) {
+    return std::isfinite(v) && v >= low/scale && v <= high/scale;
+}
+void encode_spi(const uint8_t tx[20], uint8_t spi[30]) {
+    spi[0] = spi[1] = spi[2] = spi[3] = spi[29] = 0xff;
+    std::memset(spi+4,0,25);
+    for (int j = 0; j < 200; ++j) {
+        unsigned frame = 0x200 | (unsigned(tx[j/10]) << 1);
+        spi[4+j/8] |= ((frame >> (j%10)) & 1) << (7-j%8);
+    }
+}
+ssize_t chunk(int fd, uint8_t* data, size_t size, bool writing, Clock::time_point end) {
+    for (;;) {
+        auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(end-Clock::now()).count();
+        if (ns <= 0) { errno = ETIMEDOUT; return -1; }
+        timespec wait{time_t(ns/1000000000), long(ns%1000000000)};
+        pollfd p{fd, short(writing ? POLLOUT : POLLIN), 0};
+        int ready = ppoll(&p,1,&wait,nullptr);
+        if (ready < 0) return -1;
+        if (!ready) { errno = ETIMEDOUT; return -1; }
+        if (p.revents & (POLLERR|POLLHUP|POLLNVAL)) { errno = EIO; return -1; }
+        ssize_t n = writing ? ::write(fd,data,size) : ::read(fd,data,size);
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) continue;
+        if (!n) { errno = EIO; return -1; }
+        return n;
+    }
+}
+bool transfer(int fd, uint8_t* data, size_t size, bool writing, Clock::time_point end) {
+    while (size) {
+        ssize_t n = chunk(fd,data,size,writing,end);
+        if (n < 0) return false;
+        data += n; size -= n;
+    }
+    return true;
+} }
+void S288Bus::close() {
+    int saved = errno;
+    if (tx_fd_ >= 0) ::close(tx_fd_);
+    if (rx_fd_ >= 0) ::close(rx_fd_);
+    tx_fd_ = rx_fd_ = -1; errno = saved;
+}
+bool S288Bus::open(const char* rx_device, const char* tx_spi) {
+    close();
+    rx_fd_ = ::open(rx_device,O_RDWR|O_NOCTTY|O_NONBLOCK|O_CLOEXEC);
+    if (rx_fd_ < 0) return false;
+    termios2 config{};
+    if (ioctl(rx_fd_,TCGETS2,&config) < 0) { close(); return false; }
+    config.c_iflag = config.c_oflag = config.c_lflag = 0;
+    config.c_cflag = BOTHER|CS8|CLOCAL|CREAD;
+    config.c_ispeed = config.c_ospeed = 6000000;
+    config.c_cc[VMIN] = config.c_cc[VTIME] = 0;
+    if (ioctl(rx_fd_,TCSETS2,&config) < 0) { close(); return false; }
+    if (tx_spi && *tx_spi) {
+        tx_fd_ = ::open(tx_spi,O_RDWR|O_CLOEXEC);
+        uint8_t mode = 0, bits = 8; uint32_t speed = 6000000;
+        if (tx_fd_ < 0 || ioctl(tx_fd_,SPI_IOC_WR_MODE,&mode) < 0 || ioctl(tx_fd_,SPI_IOC_WR_BITS_PER_WORD,&bits) < 0
+            || ioctl(tx_fd_,SPI_IOC_WR_MAX_SPEED_HZ,&speed) < 0) { close(); return false; }
+    }
+    return true;
+}
+bool S288Bus::exchange(unsigned id, const S288Command& c, bool timeout_protection,
+                       S288State& s, std::chrono::microseconds wait) {
+    if (id > 14 || c.mode > 1 || wait.count() <= 0 || !fits(c.torque,256000,-32768,32767)
+        || !fits(c.speed,2.56/(2*pi),-32768,32767) || !fits(c.position,32768/(2*pi),-2147483648.0,2147483647.0)
+        || !fits(c.kp,1280000,0,32767) || !fits(c.kd,128000000,0,32767)) { errno = EINVAL; return false; }
+    auto end = Clock::now()+wait;
+    if (ioctl(rx_fd_,TCFLSH,TCIFLUSH) < 0) return false;
+    uint8_t tx[20]{0xfe,0xee}, buf[128], *rx = buf;
+    tx[2] = uint8_t(id | (c.mode << 4) | (unsigned(timeout_protection) << 7));
+    put(tx+4,std::lround(c.torque*256000),2); put(tx+6,std::lround(c.speed*(2.56/(2*pi))),2);
+    put(tx+8,std::lround(c.position*(32768/(2*pi))),4);
+    put(tx+12,std::lround(c.kp*1280000),2); put(tx+14,std::lround(c.kd*128000000),2);
+    put(tx+16,crc(tx,16),4);
+    auto valid = [id](const uint8_t* p) { return p[0]==0xfc && p[1]==0xee && (p[2]&15)==id && get(p+22,4)==crc(p+2,20); };
+    if (tx_fd_ < 0) {
+        if (!transfer(rx_fd_,tx,20,true,end) || !transfer(rx_fd_,rx,26,false,end)) return false;
+        if (!valid(rx)) { errno = EPROTO; return false; }
+    } else {
+        uint8_t spi[30]; encode_spi(tx,spi);
+        ssize_t sent = ::write(tx_fd_,spi,30);
+        if (sent != 30) { if (sent >= 0) errno = EIO; return false; }
+        for (int got = 0, i = 0;;) {
+            ssize_t n = chunk(rx_fd_,buf+got,sizeof buf-got,false,end);
+            if (n < 0) return false;
+            got += int(n);
+            for (int e = 0; e+20 <= got; ++e)
+                if (!std::memcmp(buf+e,tx,20)) { if (i < e+20) i = e+20; break; }
+            while (i+26 <= got && !valid(buf+i)) ++i;
+            if (i+26 <= got) { rx = buf+i; break; }
+            if (size_t(got) == sizeof buf) { std::memmove(buf,buf+i,got-i); got -= i; i = 0; }
+        }
+    }
+    s.id = rx[2]&15; s.mode = (rx[2]>>4)&7; s.timeout = rx[2]>>7;
+    s.case_temp = int(signed_get(rx+3,1)); s.winding_temp = rx[4]; s.voltage = rx[5]*0.5;
+    s.rotor_torque = double(signed_get(rx+6,2))/256000; s.rotor_speed = double(signed_get(rx+8,2))*(2*pi/2.56);
+    s.rotor_position = double(signed_get(rx+10,4))*(2*pi/32768);
+    s.error = get(rx+14,4); s.output_degrees = (get(rx+18,2)&8191)*(360.0/8192); s.warning = get(rx+18,2)>>13;
+    return true;
+}
+#ifdef S288_CLI
+#include <climits>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <thread>
+constexpr double RATIO = 70070.0 / 243.0, PI = 3.141592653589793;
+static volatile std::sig_atomic_t stop = 0;
+int main(int argc, char** argv) {
+    using namespace std::chrono_literals;
+    const char* cmd = argc > 1 ? argv[1] : "";
+    bool scan = !std::strcmp(cmd,"scan"), relax = !std::strcmp(cmd,"stop"), move = !std::strcmp(cmd,"move");
+    bool ok = (scan && argc==2) || (relax && (argc==2 || argc==3)) || (move && argc>=4 && argc<=7);
+    long id = 0; char* tail; double args[]{0,1.5,0.2,0.08};
+    if (ok && argc>2) { id = std::strtol(argv[2],&tail,10); ok = tail!=argv[2] && !*tail && id>=0 && id<=14; }
+    for (int j = 3; ok && j < argc; ++j) {
+        args[j-3] = std::strtod(argv[j],&tail); ok = tail!=argv[j] && !*tail && std::isfinite(args[j-3]);
+    }
+    auto [deg,sec,kp_out,kd_out] = args;
+    double kp = kp_out/(RATIO*RATIO), kd = kd_out/(RATIO*RATIO);
+    if (!ok || sec<=0 || sec*100>INT_MAX || !fits(kp,1280000,0,32767) || !fits(kd,128000000,0,32767)) {
+        std::fputs("usage: s288ctl scan | stop [id] | move <id> <delta_deg> [sec=1.5] [kp_out=0.2] [kd_out=0.08]\n",stderr); return 2;
+    }
+    S288Bus bus; S288State s{}, relaxed{}; std::signal(SIGINT,[](int){ stop = 1; });
+    if (!bus.open()) { std::perror("open"); return 1; }
+    if (!move) {
+        for (unsigned i = unsigned(id), last = argc==3 ? unsigned(id) : 14u; i <= last && !stop; ++i) {
+            if (bus.exchange(i,S288Command{1},false,s,10ms))
+                std::printf("id=%u V=%.1fV temp=%d/%uC out=%.2fdeg rotor=%.3frad err=0x%x\n",i,s.voltage,s.case_temp,s.winding_temp,s.output_degrees,s.rotor_position,s.error);
+            else if (relax && argc==3) { std::fprintf(stderr,"id=%u: %s\n",i,std::strerror(errno)); ok = false; }
+        }
+        return ok ? 0 : 1;
+    }
+    if (!bus.exchange(id,S288Command{1},false,s,15ms)) { std::perror("initial state"); return 1; }
+    double q0 = s.rotor_position, dq = deg*(PI/180.0)*RATIO;
+    std::printf("start out_deg=%.2f rotor_rad=%.3f\n",s.output_degrees,q0);
+    int steps = sec*100 < 1 ? 1 : int(sec*100);
+    for (long long k = 1; k <= steps+20LL && !stop; ++k) {
+        auto next = Clock::now()+10ms;
+        double q = q0 + dq*(k<steps ? double(k)/steps : 1.0);
+        if (!bus.exchange(id,{1,0,0,q,kp,kd},true,s,8ms)) { std::perror("move"); ok = false; break; }
+        std::this_thread::sleep_until(next);
+    }
+    if (!bus.exchange(id,S288Command{1},false,relaxed,15ms)) { std::perror("relax"); ok = false; }
+    std::printf("end out_deg=%.2f rotor_rad=%.3f travel_deg=%.2f\n",s.output_degrees,s.rotor_position,(s.rotor_position-q0)/RATIO*(180.0/PI));
+    return ok ? 0 : 1;
+}
+#endif

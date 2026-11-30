@@ -1,0 +1,6 @@
+boot/dtbo/*.dtbo
+usr/libexec/microduck/bsp
+usr/share/microduck/bsp
+usr/lib/sysusers.d/microduck.conf
+lib/systemd/system/*
+lib/udev/rules.d/*

@@ -1,0 +1,38 @@
+/dts-v1/;
+/plugin/;
+
+/ {
+    metadata {
+        title = "Enable SPI1 MOSI-only on Pin 22 (GPIO3_C1) at 24MHz for 6Mbps S288 TX";
+        compatible = "rockchip,rk3566";
+        category = "misc";
+        description = "Hardware SPI1 MOSI-only on GPIO3_C1 (Pin 22) clocked from 24MHz xin24m for exact 6Mbps zero-gap TX.";
+    };
+};
+
+&pinctrl {
+    s288_spi1 {
+        spi1m1_mosi_only: spi1m1-mosi-only {
+            rockchip,pins = <3 17 3 &pcfg_pull_up_drv_level_3>;
+        };
+    };
+};
+
+&spi1 {
+    status = "okay";
+    #address-cells = <1>;
+    #size-cells = <0>;
+    pinctrl-names = "default", "high_speed";
+    pinctrl-0 = <&spi1m1_mosi_only>;
+    pinctrl-1 = <&spi1m1_mosi_only>;
+    assigned-clocks = <&cru 0x154>;
+    assigned-clock-rates = <24000000>;
+    max-freq = <24000000>;
+
+    spidev@0 {
+        compatible = "rockchip,spidev";
+        status = "okay";
+        reg = <0>;
+        spi-max-frequency = <24000000>;
+    };
+};

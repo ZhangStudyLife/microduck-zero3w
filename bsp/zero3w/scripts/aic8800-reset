@@ -1,0 +1,14 @@
+#!/bin/bash
+set -eu
+set -o pipefail
+
+/usr/bin/rsetup __aic8800_reset "$1" | awk '
+    { print }
+    toupper($0) ~ /^BT_TEST > +04 0E 04 [0-9A-F][0-9A-F] 03 0C 00[[:space:]]*$/ { acknowledged = 1 }
+    END {
+        if (!acknowledged) {
+            print "AIC8800 did not acknowledge HCI Reset" > "/dev/stderr"
+            exit 1
+        }
+    }
+'

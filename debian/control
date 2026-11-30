@@ -1,0 +1,70 @@
+Source: microduck
+Section: misc
+Priority: optional
+Maintainer: MicroDuck maintainers <microduck@localhost>
+Build-Depends: debhelper-compat (= 13), cmake, pkg-config, device-tree-compiler,
+ librockchip-mpp-dev, libevent-dev, libjson-c-dev, libssl-dev, libsrtp2-dev,
+ libsystemd-dev, libevdev-dev, zlib1g-dev, microduck-speech-runtime-dev
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+
+Package: microduck-bsp-zero3w
+Architecture: arm64
+Depends: ${misc:Depends}, bluez, camera-engine-rkaiq, passwd, rsetup, rsetup-config-aic8800-ttys1,
+ radxa-overlays-dkms, aic8800-sdio-dkms (>= 5.0), aic8800-firmware (>= 5.0), systemd, u-boot-menu, udev, v4l-utils
+Description: Board overlays, boot configuration and hardware setup for Radxa Zero 3W
+ Part of the MicroDuck robot software for Debian Bookworm on RK3566.
+
+Package: libmicroduck0
+Architecture: arm64
+Depends: ${misc:Depends}, ${shlibs:Depends}, gstreamer1.0-tools, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good
+Description: MicroDuck servo, IMU, audio and speech shared libraries
+ Part of the MicroDuck robot software for Debian Bookworm on RK3566.
+
+Package: libmicroduck-dev
+Architecture: arm64
+Depends: ${misc:Depends}, libmicroduck0 (= ${binary:Version})
+Description: Public C++17 headers and CMake targets for MicroDuck
+ Use find_package(MicroDuck CONFIG) to link against the installed libraries.
+
+Package: microduck-tools
+Architecture: arm64
+Depends: ${misc:Depends}, ${shlibs:Depends}, libmicroduck0 (= ${binary:Version})
+Description: MicroDuck servo, IMU, audio and speech command-line tools
+ Part of the MicroDuck robot software for Debian Bookworm on RK3566.
+
+Package: microduck-cam
+Architecture: arm64
+Depends: ${misc:Depends}, ${shlibs:Depends}, microduck-bsp-zero3w (= ${binary:Version}), python3
+Description: IMX219 capture and Rockchip MPP stream service
+ Part of the MicroDuck robot software for Debian Bookworm on RK3566.
+
+Package: microduck-imu
+Architecture: arm64
+Depends: ${misc:Depends}, ${shlibs:Depends}, microduck-bsp-zero3w (= ${binary:Version})
+Description: AT32 serial IMU telemetry and configuration service
+ Part of the MicroDuck robot software for Debian Bookworm on RK3566.
+
+Package: microduck-gamepad
+Architecture: arm64
+Depends: ${misc:Depends}, ${shlibs:Depends}, microduck-bsp-zero3w (= ${binary:Version}), bluez, python3
+Description: Bluetooth gamepad state and vibration service
+ Part of the MicroDuck robot software for Debian Bookworm on RK3566.
+
+Package: microduck-voice
+Architecture: arm64
+Depends: ${misc:Depends}, ${shlibs:Depends}, microduck-bsp-zero3w (= ${binary:Version}), microduck-voice-models, ca-certificates
+Description: Wake-word and speech recognition gateway
+ Part of the MicroDuck robot software for Debian Bookworm on RK3566.
+
+Package: microduck-view
+Architecture: arm64
+Depends: ${misc:Depends}, ${shlibs:Depends}, microduck-bsp-zero3w (= ${binary:Version})
+Description: MicroDuck web console and camera streaming frontend
+ Part of the MicroDuck robot software for Debian Bookworm on RK3566.
+
+Package: microduck-zero3w-full
+Architecture: arm64
+Depends: ${misc:Depends}, microduck-bsp-zero3w (= ${binary:Version}), libmicroduck0 (= ${binary:Version}), microduck-tools (= ${binary:Version}), microduck-cam (= ${binary:Version}), microduck-imu (= ${binary:Version}), microduck-gamepad (= ${binary:Version}), microduck-voice (= ${binary:Version}), microduck-view (= ${binary:Version})
+Description: Complete MicroDuck runtime for Radxa Zero 3W
+ Installs the board support, five application services and hardware tools.

@@ -1,0 +1,17 @@
+[Unit]
+Description=MicroDuck AT32 IMU
+After=dev-ttyS3.device
+
+[Service]
+User=microduck
+Group=microduck
+RuntimeDirectory=microduck/imu
+RuntimeDirectoryMode=0750
+UMask=0007
+ExecStart=/usr/libexec/microduck/at32-imud
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target

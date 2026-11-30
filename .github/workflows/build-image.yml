@@ -1,0 +1,51 @@
+name: Build Zero 3W image
+on:
+  workflow_dispatch:
+    inputs:
+      package_run:
+        description: Successful build-debs workflow run ID
+        required: true
+        type: string
+      route:
+        description: Base image
+        type: choice
+        options: [official-b1, rsdk-cli]
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  image:
+    runs-on: [self-hosted, Linux, ARM64, microduck-image]
+    defaults:
+      run:
+        working-directory: job-${{ github.run_id }}-${{ github.run_attempt }}/src
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: job-${{ github.run_id }}-${{ github.run_attempt }}/src
+      - uses: actions/download-artifact@v4
+        with:
+          name: microduck-bookworm-debs
+          run-id: ${{ inputs.package_run }}
+          github-token: ${{ github.token }}
+          path: job-${{ github.run_id }}-${{ github.run_attempt }}/src/out/packages
+      - name: Select runtime packages
+        run: |
+          set -eu
+          mkdir -p out/runtime
+          for deb in out/packages/*.deb; do
+            case "$(dpkg-deb -f "$deb" Package)" in *-dev) continue;; esac
+            cp "$deb" out/runtime/
+          done
+      - name: Build from locked official rootfs
+        if: inputs.route == 'official-b1'
+        run: sudo image/build-from-official-rootfs.sh out/runtime out
+      - name: Build with rsdk
+        if: inputs.route == 'rsdk-cli'
+        run: image/rsdk/build.sh "$RSDK_CHECKOUT" out/runtime out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: microduck-${{ inputs.route }}
+          path: job-${{ github.run_id }}-${{ github.run_attempt }}/src/out/*.img.xz
+          if-no-files-found: error

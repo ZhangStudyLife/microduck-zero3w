@@ -1,0 +1,7 @@
+Upstream project: MicroDuck
+Files: project sources and Debian packaging
+Copyright: respective MicroDuck source contributors.
+
+The source tree supplied for this package contains no upstream license grant.
+Redistribution terms must be obtained from the rights holders. External
+speech runtimes and model weights are supplied separately under their own terms.

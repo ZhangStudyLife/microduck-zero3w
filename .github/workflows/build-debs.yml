@@ -1,0 +1,38 @@
+name: Build Bookworm arm64 packages
+on: workflow_dispatch
+permissions:
+  contents: read
+
+jobs:
+  packages:
+    runs-on: [self-hosted, Linux, ARM64, microduck-bookworm]
+    defaults:
+      run:
+        working-directory: job-${{ github.run_id }}-${{ github.run_attempt }}/src
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: job-${{ github.run_id }}-${{ github.run_attempt }}/src
+      - name: Package the supplied runtime and models
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y rknpu2-rk356x
+          mkdir -p out/debs
+          packaging/speech-runtime/build-deb.sh "$SPEECH_SDK" "$SPEECH_VERSION" out/debs
+          packaging/voice-models/build-deb.sh "$MODEL_ROOT" "$MODEL_VERSION" out/debs
+          sudo apt-get install -y ./out/debs/microduck-speech-runtime*.deb
+          sudo apt-get build-dep -y .
+      - name: Build the native multi-binary source
+        run: |
+          set -eu
+          dpkg-buildpackage -us -uc -b
+          version=$(dpkg-parsechangelog -SVersion)
+          for pkg in $(dh_listpackages); do
+            cp "../${pkg}_${version}_arm64.deb" out/debs/
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: microduck-bookworm-debs
+          path: job-${{ github.run_id }}-${{ github.run_attempt }}/src/out/debs/*.deb
+          if-no-files-found: error

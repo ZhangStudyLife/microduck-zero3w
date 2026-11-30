@@ -1,0 +1,12 @@
+set(network_libs OpenSSL::SSL OpenSSL::Crypto ZLIB::ZLIB Threads::Threads)
+microduck_library(microduck_doubao_asr doubao_asr src/doubao_asr.cpp)
+target_link_libraries(microduck_doubao_asr PRIVATE ${network_libs})
+microduck_cli(doubao-asrctl src/doubao_asr.cpp DOUBAO_ASR_CLI microduck_audio ${network_libs})
+install(FILES include/microduck/doubao_asr.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/microduck)
+
+if(MICRODUCK_BUILD_VOICE OR MICRODUCK_BUILD_LOCAL_ASR)
+    microduck_library(microduck_asr asr src/asr.cpp)
+    target_link_libraries(microduck_asr PUBLIC microduck_ipc PRIVATE speech_runtime ${network_libs})
+    microduck_cli(asrctl src/asr.cpp ASR_CLI microduck_audio microduck_ipc speech_runtime ${network_libs})
+    install(FILES include/microduck/asr.hpp DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/microduck)
+endif()

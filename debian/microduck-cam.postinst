@@ -1,0 +1,8 @@
+#!/bin/sh
+set -eu
+
+if [ "$1" = configure ] && [ -f /etc/microduck/cam.conf ]; then
+    chown -h microduck:microduck /etc/microduck/cam.conf
+fi
+
+#DEBHELPER#

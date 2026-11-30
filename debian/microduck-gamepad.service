@@ -1,0 +1,18 @@
+[Unit]
+Description=Flydigi gamepad input and local state publisher
+Wants=bluetooth.service
+After=bluetooth.service
+
+[Service]
+User=microduck
+Group=microduck
+RuntimeDirectory=microduck/gamepad
+RuntimeDirectoryMode=0750
+UMask=0007
+Type=notify
+ExecStart=/usr/libexec/microduck/gamepadd
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,139 @@
+#!/usr/bin/env python3
+"""通过本机 socket 查看、配置摄像头或保存一帧。"""
+import argparse
+import array
+import json
+import mmap
+import os
+from pathlib import Path
+import socket
+import struct
+import sys
+import time
+
+INIT = struct.Struct('<4I')
+FRAME = struct.Struct('<QQIIIIHHI')
+KEYFRAME, MJPEG = 1, 2
+
+
+def control(command):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
+        client.settimeout(5)
+        client.bind('')
+        client.connect('@CAM_CONTROL_SOCK@')
+        client.send(command.encode())
+        reply = json.loads(client.recv(4096))
+    if not reply['ok']:
+        raise ValueError(reply['error'])
+    return reply
+
+
+def summary(s):
+    return ('{state}  {width}x{height} {codec}  {actual_fps}/{fps} fps  '
+            '{actual_kbps:g} kbps  订阅 {viewers}  帧 {frame_seq}  '
+            '丢帧 {dropped}  帧龄 {age_ms} ms  配置 #{generation}').format(**s) + (
+                '' if s['error'] == '-' else '  ' + s['error'])
+
+
+def watch():
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+        client.connect('@CAM_STATE_SOCK@')
+        while True:
+            packet = client.recv(4096)
+            if not packet:
+                raise ConnectionError('状态连接已关闭')
+            print(summary(json.loads(packet)), flush=True)
+
+
+def snap(path):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+        client.settimeout(5)
+        client.connect('@CAM_STREAM_SOCK@')
+        fds = array.array('i')
+        data, rights, flags, _ = client.recvmsg(INIT.size, socket.CMSG_SPACE(fds.itemsize))
+        for level, kind, value in rights:
+            if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+                fds.frombytes(value)
+        try:
+            if flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) or len(fds) != 1 or len(data) != INIT.size:
+                raise ValueError('未收到完整的流握手，请查看 camctl status')
+            magic, version, slots, stride = INIT.unpack(data)
+            if (magic, version, slots, stride) != (0x4D43414D, 1, 8, 512 * 1024):
+                raise ValueError('不支持的流协议')
+            ring = mmap.mmap(fds[0], slots * stride, access=mmap.ACCESS_READ)
+        finally:
+            for fd in fds:
+                os.close(fd)
+        with ring:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                client.settimeout(max(0.001, deadline - time.monotonic()))
+                data = client.recv(FRAME.size + 1)
+                if len(data) != FRAME.size:
+                    raise ConnectionError('未收到完整的帧描述')
+                seq, _, slot, offset, size, flags, _, _, _ = FRAME.unpack(data)
+                if not flags & (KEYFRAME | MJPEG):
+                    continue
+                if slot >= slots or offset != slot * stride or not 0 < size <= stride:
+                    raise ValueError('帧超出共享缓冲区')
+                payload = ring[offset:offset + size]
+                # 服务单线程响应 status，此时能确认复制期间该槽是否已被覆盖。
+                latest = control('status')['status']['frame_seq']
+                if 0 <= latest - seq < slots:
+                    Path(path).write_bytes(payload)
+                    return
+                control('keyframe')
+            raise TimeoutError('等待完整关键帧超时')
+
+
+def resolution(value):
+    parts = value.lower().split('x')
+    if len(parts) != 2 or not all(p.isascii() and p.isdecimal() for p in parts):
+        raise argparse.ArgumentTypeError('分辨率格式为 WxH')
+    return parts
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    commands.add_parser('status').add_argument('--json', action='store_true')
+    commands.add_parser('watch')
+    settings = commands.add_parser('set')
+    settings.add_argument('--res', type=resolution, metavar='WxH')
+    settings.add_argument('--codec', choices=('h264', 'h265', 'mjpeg'))
+    settings.add_argument('--bitrate', dest='bitrate_kbps', type=int)
+    for key in ('fps', 'quality', 'gop'):
+        settings.add_argument('--' + key, type=int)
+    for key in ('hflip', 'vflip'):
+        settings.add_argument('--' + key, choices=('0', '1'))
+    commands.add_parser('keyframe')
+    commands.add_parser('save')
+    commands.add_parser('snap').add_argument('output_file')
+    args = parser.parse_args()
+    if args.command == 'snap':
+        return snap(args.output_file)
+    if args.command == 'watch':
+        return watch()
+    if args.command == 'set':
+        items = [f'{k}={v}' for k, v in vars(args).items()
+                 if k not in ('command', 'res') and v is not None]
+        if args.res:
+            items.extend(('width=' + args.res[0], 'height=' + args.res[1]))
+        if not items:
+            settings.error('至少指定一个参数')
+        print(summary(control('set ' + ' '.join(items))['status']))
+    elif args.command == 'status':
+        state = control('status')['status']
+        print(json.dumps(state, ensure_ascii=False) if args.json else summary(state))
+    else:
+        control(args.command)
+        print('ok')
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
+    except (OSError, ValueError) as error:
+        sys.exit(f'camctl: {error}')

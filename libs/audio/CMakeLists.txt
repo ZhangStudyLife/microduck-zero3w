@@ -1,0 +1,5 @@
+microduck_library(microduck_audio audio src/mic.cpp src/speaker.cpp)
+target_link_libraries(microduck_audio PRIVATE Threads::Threads)
+microduck_cli(micctl src/mic.cpp MIC_CLI Threads::Threads)
+microduck_cli(speakerctl src/speaker.cpp SPEAKER_CLI Threads::Threads)
+install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})

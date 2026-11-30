@@ -1,0 +1,1 @@
+SUBSYSTEM=="media", KERNEL=="media0", TAG+="systemd"

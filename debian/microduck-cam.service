@@ -1,0 +1,19 @@
+[Unit]
+Description=MicroDuck camera capture and local stream publisher
+Wants=rkaiq_3A.service
+After=rkaiq_3A.service
+
+[Service]
+User=microduck
+Group=microduck
+RuntimeDirectory=microduck/cam
+RuntimeDirectoryMode=0750
+UMask=0007
+Type=simple
+ExecStart=/usr/libexec/microduck/camd
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

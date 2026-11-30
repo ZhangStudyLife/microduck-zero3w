@@ -1,0 +1,6 @@
+usr/bin/s288ctl
+usr/bin/at32-imuctl
+usr/bin/micctl
+usr/bin/speakerctl
+usr/bin/doubao-asrctl
+usr/bin/asrctl
