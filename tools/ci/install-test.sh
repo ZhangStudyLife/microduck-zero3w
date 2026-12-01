@@ -18,12 +18,13 @@ tar --numeric-owner --xattrs --xattrs-include='*' --acls -xJpf "$rootfs" -C "$wo
 echo 'deb [trusted=yes] file:/mnt/microduck-debs ./' > "$work/root/etc/apt/sources.list.d/microduck-test.list"
 systemd-nspawn -q --console=pipe --register=no -D "$work/root" --bind-ro="$work/repo:/mnt/microduck-debs" \
     --setenv=DEBIAN_FRONTEND=noninteractive /bin/bash -se -- "$new" "$old" <<'TEST'
-set -eu
+set -euo pipefail
 new=$1 old=$2
 apt-get update
 apt-get install -y --no-install-recommends "microduck-zero3w-full=$new" "libmicroduck-dev=$new" microduck-speech-runtime-dev
 test "$(systemctl --root=/ get-default)" = multi-user.target
 overlay=/boot/dtbo/rk3568-uart3-m0.dtbo
+custom=/boot/dtbo/microduck-audio.dtbo
 test -f "$overlay"
 mapfile -t project < <(dpkg-query -W -f='${Package} ${Version}\n' 'microduck-*' 'libmicroduck*' | awk -v v="$new" '$2==v {print $1}')
 test "${#project[@]}" -eq 10
@@ -39,12 +40,21 @@ install_version() {
 install_version "$old"
 systemctl --root=/ set-default graphical.target
 mv "$overlay" "$overlay.disabled"
+mv "$custom" "$custom.disabled"
+printf 'old DTBO\n' > "$custom.disabled"
 sed -i 's/ttyFIQ0,115200n8/ttyFIQ0,1500000n8/g' /etc/kernel/cmdline
 echo '# local settings' >> /etc/microduck/cam.conf
 sha256sum /etc/kernel/cmdline /etc/microduck/cam.conf > /tmp/microduck-test.sha256
 install_version "$new"
 test "$(systemctl --root=/ get-default)" = graphical.target
-test -f "$overlay.disabled" && test ! -e "$overlay"
+test -f "$overlay.disabled"
+test ! -e "$overlay"
+test ! -e "$custom"
+dpkg-deb --fsys-tarfile /mnt/microduck-debs/microduck-bsp-zero3w_"$new"_arm64.deb |
+    tar -xOf - ".$custom" | cmp - "$custom.disabled"
 sha256sum -c /tmp/microduck-test.sha256
+lib=/usr/lib/aarch64-linux-gnu
+grep -Fx "set(PACKAGE_VERSION \"${new%%~*}\")" "$lib/cmake/MicroDuck/MicroDuckConfigVersion.cmake"
+test -f "$lib/libmicroduck_imu.so.${new%%~*}"
 test -z "$(dpkg --audit)"
 TEST

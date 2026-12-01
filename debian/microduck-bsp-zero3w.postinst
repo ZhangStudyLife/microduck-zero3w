@@ -17,6 +17,13 @@ if [ "$1" = configure ]; then
         sed -i "s/ttyFIQ0,1500000n8/${console#console=}/g" /etc/kernel/cmdline
         systemctl --root=/ enable aic8800-bt-nosniff.service
         systemctl --root=/ set-default multi-user.target
+    else
+        # dpkg unpacks a new .dtbo even when rsetup renamed the old one to .disabled.
+        dpkg-query -L microduck-bsp-zero3w | while IFS= read -r path; do
+            case "$path" in /boot/dtbo/*.dtbo)
+                if [ -f "$path.disabled" ] && [ -f "$path" ]; then mv -f "$path" "$path.disabled"; fi ;;
+            esac
+        done
     fi
     u-boot-update
 fi
