@@ -14,9 +14,10 @@ import threading
 import time
 import tty
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.request import ProxyHandler, Request, build_opener
 
 BASE = "http://127.0.0.1:8080"
+local_http = build_opener(ProxyHandler({}))
 DAEMONS = Path("/usr/libexec/microduck")
 
 
@@ -184,12 +185,12 @@ def event_until(stream, predicate):
 
 def check_http():
     for path in ("/", "/static/view.css", "/static/view.js", "/static/scene.js"):
-        with urlopen(BASE + path, timeout=3) as reply:
+        with local_http.open(BASE + path, timeout=3) as reply:
             assert reply.status == 200 and reply.read(1)
     for origin, body, expected in (("http://other.invalid", b'{"fps":19}', 403), (BASE, b"{", 400)):
         req = Request(BASE + "/api/cam/set", body, {"Origin": origin, "Content-Type": "application/json"})
         try:
-            urlopen(req, timeout=3).close()
+            local_http.open(req, timeout=3).close()
         except HTTPError as err:
             assert err.code == expected and not json.load(err)["ok"]
         else:
@@ -224,8 +225,8 @@ def main():
                 state_until(state, lambda s: s["online"])
                 os.write(peer.master, pose(500))
                 state_until(state, lambda s: s["valid"] and s["seq"] == 500)
-            with urlopen(BASE + "/api/events?module=cam", timeout=8) as cam_events, \
-                 urlopen(BASE + "/api/events?module=imu", timeout=8) as imu_events:
+            with local_http.open(BASE + "/api/events?module=cam", timeout=8) as cam_events, \
+                 local_http.open(BASE + "/api/events?module=imu", timeout=8) as imu_events:
                 event_until(cam_events, lambda s: s["online"])
                 event_until(imu_events, lambda s: s["online"])
                 stop(cam)
