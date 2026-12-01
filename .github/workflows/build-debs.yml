@@ -26,7 +26,7 @@ jobs:
             git ls-files -z '*.sh' 'debian/*.post*'
             git grep -Ilz -E '^#!.*(ba|da|k|z)?sh([[:space:]]|$)' --
           } | sort -zu | xargs -0 -r shellcheck -x
-          git ls-files -z '*.py' daemons/cam/camctl daemons/gamepad/gamepadctl | xargs -0 -r python3 -m py_compile
+          git ls-files -z '*.py' daemons/cam/camctl daemons/gamepad/gamepadctl daemons/control/robotctl | xargs -0 -r python3 -m py_compile
 
   packages:
     if: github.event_name != 'push' || github.ref_type != 'tag' || contains(github.ref_name, '-rc.')
@@ -106,6 +106,7 @@ jobs:
           gcovr --root . "$build" \
             --filter 'libs/(s288|at32_imu|speech)/' --filter 'libs/ipc/include/' \
             --filter 'daemons/(cam/src/settings.hpp|gamepad/src/controls.hpp|voice/src/ipc.cpp)' \
+            --filter 'daemons/control/(joints.hpp|controller.cpp)' \
             --output /tmp/core-coverage.txt
           cat /tmp/core-coverage.txt
           { echo '### Core line coverage'; echo '~~~text'; cat /tmp/core-coverage.txt; echo '~~~'; } >> "$GITHUB_STEP_SUMMARY"
@@ -169,10 +170,14 @@ jobs:
           sudo bash tools/ci/install-test.sh "$base" out/current out/previous
       - name: Exercise signed staging and byte-for-byte promotion
         run: bash tools/ci/channel-test.sh
+      - name: Record source commit for image builds
+        run: git rev-parse HEAD > out/current/SOURCE_COMMIT
       - uses: actions/upload-artifact@v4
         with:
           name: microduck-bookworm-debs
-          path: out/current/*.deb
+          path: |
+            out/current/*.deb
+            out/current/SOURCE_COMMIT
           if-no-files-found: error
 
   prepare-apt:

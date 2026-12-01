@@ -11,12 +11,13 @@
 | microduck-gamepad | BlueZ、evdev 与 hidraw；按配置 MAC 获取输入和控制振动 | gamepad/state.sock、state-1khz.sock、control.sock |
 | microduck-voice | 麦克风、KWS、ASR、A/B 识别、音频反馈与配置保存 | voice/fridayd.sock，NDJSON 流 |
 | microduck-view | libevent 提供网页、SSE、摄像头 MSE/WebRTC 与控制桥接 | 连接以上服务，监听 TCP 8080 |
+| microduck-control | 手动启用，S288 关节调度、标定与状态查询 | control/control.sock |
 
 状态和高速遥测沿用 Unix SEQPACKET，摄像头、手柄和 IMU 控制沿用 DGRAM。摄像头以 SCM_RIGHTS 传递 memfd。网页静态文件从 `/usr/share/microduck/view/static` 读取。协议、采样频率和实物记录保存在各模块 README。
 
 ## 配置与权限
 
-五个服务统一以 microduck:microduck 运行，systemd 创建各自的运行目录（0750），UMask 为 0007。BSP 创建系统用户，加入板上存在的硬件组，并将已有 radxa 用户加入 microduck 组。新组权限在下次登录生效。摄像头和语音的参数保存以同目录临时文件原子替换对应 conffile。配置目录使用 sticky bit，并给服务账户写 ACL，普通组成员只有读取和遍历权限。
+各服务以 microduck:microduck 运行，systemd 创建各自的运行目录（0750），UMask 为 0007。BSP 创建系统用户，加入板上存在的硬件组，并将已有 radxa 用户加入 microduck 组。新组权限在下次登录生效。摄像头和语音的参数保存以同目录临时文件原子替换对应 conffile。配置目录使用 sticky bit，并给服务账户写 ACL，普通组成员只有读取和遍历权限。
 
 | 文件 | 用途 |
 | --- | --- |
@@ -38,6 +39,7 @@ BSP 将三个自定义 DTBO 安装到 /boot/dtbo。首次安装启用五个官�
 | libmicroduck-dev | 公共头、链接器名称与 MicroDuck CMake package |
 | microduck-tools | s288ctl、at32-imuctl、micctl、speakerctl、doubao-asrctl、asrctl |
 | microduck-cam、microduck-imu、microduck-gamepad、microduck-voice、microduck-view | 各自的守护进程、unit 和所需资源；camctl、gamepadctl、fridayctl 随所属服务安装 |
+| microduck-control | robotd、robotctl、手动启用的 unit 和关节模板 |
 | microduck-zero3w-full | BSP、运行库、工具和全部应用的元包 |
 
 Sherpa-ONNX、ONNX Runtime、匹配头文件、模型权重通过三个独立包提供。公有库位于 Debian multiarch 库目录，供应商运行库位于该目录的 microduck/ 子目录。安装的可执行文件使用目标架构对应的 RPATH。
@@ -102,11 +104,11 @@ sudo apt-get -t testing install microduck-zero3w-full
 
 ## 镜像与 CI
 
-- 路线 B 在具备 systemd-nspawn、guestfish、gdisk、parted、xz、dpkg-scanpackages 和网络访问的 Linux arm64 主机上执行 `sudo image/build-from-official-rootfs.sh DEBS_DIR OUTPUT_DIR`。准备容纳 rootfs、未压缩 tar 和磁盘镜像的临时空间。脚本按 base.lock 下载、校验两个实际输入，在独立 rootfs 中安装元包，使用官方分区和 bootloader 配方生成压缩镜像。此路线保留 KDE 软件包，默认进入 multi-user.target。
+- 路线 B 在支持 loop 设备的 Linux arm64 主机上执行 `sudo image/build-from-official-rootfs.sh DEBS_DIR OUTPUT_DIR`。脚本按 base.lock 校验 Radxa 官方 b1 磁盘镜像的 SHA-512，将根分区扩大 1 GiB，在 systemd-nspawn 中安装元包，随后只读挂载成品、比对 Rockchip 引导区并压缩。所需软件包见制镜工作流。镜像保留官方 KDE 软件包，默认进入 multi-user.target。
 - 路线 C 在配置好的 rsdk 开发环境执行 `image/rsdk/build.sh DEBS_DIR OUTPUT_DIR`，按 rsdk.lock 浅检出源码并初始化子模块，从 bookworm cli 生成无桌面镜像。两条路线均使用当前可用的 Debian/Radxa 依赖仓。
 - `main`、PR、手动运行和候选标签触发 ARM64 构建。`packages` 在 GitHub 托管的 `ubuntu-24.04-arm` 上使用 `debian:bookworm` 容器。容器校验 Radxa keyring 包的 SHA-256，启用 `bookworm` 和 `rk3566-bookworm` 两个签名源获取 RKNN 和 MPP 依赖。
-- PR 包带 `~pr` 后缀，手动构建只上传产物。CI 运行 clang-tidy、ASan/UBSan CTest、核心代码覆盖率和 Lintian。`install-test` 在锁定的 Radxa Bookworm 根文件系统中做安装、降级、升级和真实守护进程测试，使用临时签名源演练晋级，最后将验过的十三个包上传为 `microduck-bookworm-debs`。
-- 镜像工作流 `build-image.yml` 仍由手动触发，使用自托管的 `microduck-image` ARM64 runner，从指定包构建 run 下载同名产物并制镜。该主机需具备相应的非交互 sudo 权限，路线 C 还需预装 rsdk 构建工具。
+- PR 包带 `~pr` 后缀，手动构建只上传产物。CI 运行 clang-tidy、ASan/UBSan CTest、核心代码覆盖率和 Lintian。`install-test` 在锁定的 Radxa Bookworm 根文件系统中做安装、降级、升级和真实守护进程测试，使用临时签名源演练晋级，最后将验过的 Debian 包及源码提交上传为 `microduck-bookworm-debs`。
+- 镜像工作流手动选择成功的包构建编号。例如 `gh workflow run build-image.yml -f package_run=编号 -f route=official-b1`。官方 Bookworm 路线使用 GitHub 托管 ARM64，复用该次构建的包和源码，检查成品磁盘的 GPT、启动 UUID、包版本及服务启用状态。产物包含 `.img.xz` 和 `SHA256SUMS`，镜像预置签名稳定源。rsdk CLI 路线使用已配置 rsdk 的自托管 `microduck-image` ARM64 runner。
 - 板端验收顺序为安装元包、重启、核对八个 overlay 与串口、检查五个 unit，再测试手柄输入/振动、IMU 高速流、摄像头推流/保存、语音唤醒和 ASR 切换、网页资源与控制接口。配置密钥和实际识别模型后验证云端及本地识别。
 
 [Radxa rsdk-b1 发行页](https://github.com/radxa-build/radxa-zero3/releases/tag/rsdk-b1) · [rsdk 构建说明](https://radxaos-sdk.github.io/rsdk/cmd/rsdk-build.html)

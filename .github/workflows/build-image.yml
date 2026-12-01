@@ -16,36 +16,62 @@ permissions:
 
 jobs:
   image:
-    runs-on: [self-hosted, Linux, ARM64, microduck-image]
+    runs-on: ${{ fromJSON(inputs.route == 'official-b1' && '["ubuntu-24.04-arm"]' || '["self-hosted","Linux","ARM64","microduck-image"]') }}
     defaults:
       run:
         working-directory: job-${{ github.run_id }}-${{ github.run_attempt }}/src
     steps:
-      - uses: actions/checkout@v4
-        with:
-          path: job-${{ github.run_id }}-${{ github.run_attempt }}/src
       - uses: actions/download-artifact@v4
         with:
           name: microduck-bookworm-debs
           run-id: ${{ inputs.package_run }}
           github-token: ${{ github.token }}
-          path: job-${{ github.run_id }}-${{ github.run_attempt }}/src/out/packages
+          path: job-${{ github.run_id }}-${{ github.run_attempt }}/packages
+      - name: Resolve tested package source
+        id: source
+        working-directory: job-${{ github.run_id }}-${{ github.run_attempt }}/packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_RUN: ${{ inputs.package_run }}
+        run: |
+          set -eu
+          [[ "$PACKAGE_RUN" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PACKAGE_RUN" \
+            --jq '[.path,.conclusion] | join(" ")' | grep -Fx '.github/workflows/build-debs.yml success'
+          read -r sha < SOURCE_COMMIT
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+          path: job-${{ github.run_id }}-${{ github.run_attempt }}/src
       - name: Select runtime packages
         run: |
           set -eu
           mkdir -p out/runtime
-          for deb in out/packages/*.deb; do
+          for deb in ../packages/*.deb; do
             case "$(dpkg-deb -f "$deb" Package)" in *-dev) continue;; esac
             cp "$deb" out/runtime/
           done
       - name: Build from locked official rootfs
         if: inputs.route == 'official-b1'
-        run: sudo image/build-from-official-rootfs.sh out/runtime out
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends systemd-container cloud-guest-utils gdisk fdisk e2fsprogs dpkg-dev xz-utils
+          sudo image/build-from-official-rootfs.sh out/runtime out
       - name: Build with rsdk
         if: inputs.route == 'rsdk-cli'
         run: image/rsdk/build.sh out/runtime out
+      - name: Record image checksum
+        run: |
+          cd out
+          sha256sum ./*.img.xz | tee SHA256SUMS
+          { echo "Package commit \`${{ steps.source.outputs.sha }}\`"; cat SHA256SUMS; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: microduck-${{ inputs.route }}
-          path: job-${{ github.run_id }}-${{ github.run_attempt }}/src/out/*.img.xz
+          path: |
+            job-${{ github.run_id }}-${{ github.run_attempt }}/src/out/*.img.xz
+            job-${{ github.run_id }}-${{ github.run_attempt }}/src/out/SHA256SUMS
+          compression-level: 0
           if-no-files-found: error

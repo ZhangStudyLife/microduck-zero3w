@@ -130,11 +130,14 @@ bool S288Bus::open(const char* rx_device, const char* tx_spi) {
     }
     return true;
 }
+bool S288Bus::valid_command(unsigned id, const S288Command& c) {
+    return id <= 14 && c.mode <= 1 && fits(c.torque,256000,-32768,32767)
+        && fits(c.speed,2.56/(2*pi),-32768,32767) && fits(c.position,32768/(2*pi),-2147483648.0,2147483647.0)
+        && fits(c.kp,1280000,0,32767) && fits(c.kd,128000000,0,32767);
+}
 bool S288Bus::exchange(unsigned id, const S288Command& c, bool timeout_protection,
                        S288State& s, std::chrono::microseconds wait) {
-    if (id > 14 || c.mode > 1 || wait.count() <= 0 || !fits(c.torque,256000,-32768,32767)
-        || !fits(c.speed,2.56/(2*pi),-32768,32767) || !fits(c.position,32768/(2*pi),-2147483648.0,2147483647.0)
-        || !fits(c.kp,1280000,0,32767) || !fits(c.kd,128000000,0,32767)) { errno = EINVAL; return false; }
+    if (wait.count() <= 0 || !valid_command(id, c)) { errno = EINVAL; return false; }
     auto end = Clock::now()+wait;
     if (ioctl(rx_fd_,TCFLSH,TCIFLUSH) < 0) return false;
     uint8_t tx[20]{0xfe,0xee}, rx[26];

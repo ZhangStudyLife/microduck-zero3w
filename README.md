@@ -8,10 +8,11 @@ sudo sh -c 'install -d -m 0755 /etc/apt/keyrings && curl -fsSL https://zhangstud
 
 首次安装完成后执行 `sudo reboot`，让设备树和串口配置生效。后续升级直接运行 `sudo apt update && sudo apt upgrade`。
 
-目标平台为 Radxa Zero 3W、RK3566、Debian 12 Bookworm arm64。应用分为摄像头、IMU、蓝牙手柄、语音和网页调试台五个 systemd 服务。
+目标平台为 Radxa Zero 3W、RK3566、Debian 12 Bookworm arm64。摄像头、IMU、蓝牙手柄、语音和网页调试台默认启动。整机包还安装舵机控制服务，手动启用后才接管 S288 总线。
 
 - [架构、包清单与构建步骤](docs/architecture.md)
 - [摄像头](daemons/cam/README.md) · [手柄](daemons/gamepad/README.md) · [语音](daemons/voice/README.md) · [网页与 IMU 协议](daemons/view/README.md)
+- [舵机服务、关节标定与手动启用](daemons/control/README.md)
 - [语音运行库打包](packaging/speech-runtime/README.md) · [rsdk CLI 镜像](image/rsdk/README.md)
 - [AIC8800 排查记录](docs/bluetooth-aic8800-notes.md) · [无线启动验收](tools/radio-audit/README.md)
 
