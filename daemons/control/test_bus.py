@@ -164,7 +164,7 @@ with tempfile.TemporaryDirectory(prefix='s288-bus-') as directory:
         ok('lock-all')
         ok('joint arm 0')
         process.send_signal(signal.SIGTERM)
-        process.wait(timeout=3)
+        assert process.wait(timeout=5) == 0
         process = subprocess.Popen([daemon, str(device)], env=env, cwd=root, stdout=log, stderr=log)
         until(lambda: endpoint.exists())
         until(lambda: status()['online'] == '1')
@@ -172,7 +172,7 @@ with tempfile.TemporaryDirectory(prefix='s288-bus-') as directory:
         print('PASS: PTY/CRC/IPC/CLI, latest target, single loss, three-loss offline, reset flag, USB reopen, stop, restart disabled, persisted gains')
     finally:
         process.send_signal(signal.SIGTERM)
-        process.wait(timeout=3)
+        assert process.wait(timeout=5) == 0
         shutdown.set()
         os.close(master)
         worker.join(timeout=1)
