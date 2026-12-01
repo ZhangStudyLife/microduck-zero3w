@@ -106,6 +106,7 @@ jobs:
           gcovr --root . "$build" \
             --filter 'libs/(s288|at32_imu|speech)/' --filter 'libs/ipc/include/' \
             --filter 'daemons/(cam/src/settings.hpp|gamepad/src/controls.hpp|voice/src/ipc.cpp)' \
+            --filter 'daemons/control/(joints.hpp|controller.cpp)' \
             --output /tmp/core-coverage.txt
           cat /tmp/core-coverage.txt
           { echo '### Core line coverage'; echo '~~~text'; cat /tmp/core-coverage.txt; echo '~~~'; } >> "$GITHUB_STEP_SUMMARY"
