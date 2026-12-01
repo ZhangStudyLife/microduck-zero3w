@@ -220,9 +220,12 @@ struct Cloud {
     void retry(Clock::time_point deadline) {
         require(BIO_should_retry(bio.get()) && !stop, "TLS connection failed");
         BIO_get_fd(bio.get(), &sock);
-        pollfd fd{sock, short(BIO_should_read(bio.get()) ? POLLIN : POLLOUT), 0};
+        pollfd fds[] = {{sock, short(BIO_should_read(bio.get()) ? POLLIN : POLLOUT), 0},
+                        {wake, POLLIN, 0}};
         auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(deadline-Clock::now()).count();
-        require(ms > 0 && poll(&fd,1,ms)>0, "TLS timeout");
+        require(ms > 0 && poll(fds,2,ms)>0, "TLS timeout");
+        if (fds[1].revents) { eventfd_t count; eventfd_read(wake,&count); }
+        require(!stop, "closed");
     }
     void send(const string& data) {
         auto deadline = Clock::now()+5s;

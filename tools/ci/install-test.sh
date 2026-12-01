@@ -22,7 +22,7 @@ set -eu
 new=$1 old=$2
 apt-get update
 apt-get install -y --no-install-recommends "microduck-zero3w-full=$new" "libmicroduck-dev=$new" microduck-speech-runtime-dev
-test "$(systemctl get-default)" = multi-user.target
+test "$(systemctl --root=/ get-default)" = multi-user.target
 overlay=/boot/dtbo/rk3568-uart3-m0.dtbo
 test -f "$overlay"
 mapfile -t project < <(dpkg-query -W -f='${Package} ${Version}\n' 'microduck-*' 'libmicroduck*' | awk -v v="$new" '$2==v {print $1}')
@@ -43,7 +43,7 @@ sed -i 's/ttyFIQ0,115200n8/ttyFIQ0,1500000n8/g' /etc/kernel/cmdline
 echo '# local settings' >> /etc/microduck/cam.conf
 sha256sum /etc/kernel/cmdline /etc/microduck/cam.conf > /tmp/microduck-test.sha256
 install_version "$new"
-test "$(systemctl get-default)" = graphical.target
+test "$(systemctl --root=/ get-default)" = graphical.target
 test -f "$overlay.disabled" && test ! -e "$overlay"
 sha256sum -c /tmp/microduck-test.sha256
 test -z "$(dpkg --audit)"

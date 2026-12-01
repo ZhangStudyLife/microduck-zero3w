@@ -211,6 +211,7 @@ struct DoubaoAsr::Impl {
         pollfd p[] = {{fd,events,0},{wake,POLLIN,0}};
         int rc;
         do { rc = poll(p,2,timeout); } while (rc < 0 && errno == EINTR);
+        if (!rc && timeout == 0) return false;
         require(rc > 0, "socket poll timeout/error");
         if (p[1].revents) { eventfd_t v; eventfd_read(wake,&v); }
         require(!stop, "closed"); return p[0].revents != 0;
@@ -279,7 +280,10 @@ struct DoubaoAsr::Impl {
                 std::lock_guard lock(mutex);
                 queue.sent(next.frames);
             }
-            if (!SSL_pending(ssl) && !SSL_has_pending(ssl) && !wait(POLLIN,-1)) continue;
+            // TLS writes can consume the eventfd notification for the next batch.
+            bool queued;
+            { std::lock_guard lock(mutex); queued = !queue.empty(); }
+            if (!SSL_pending(ssl) && !SSL_has_pending(ssl) && !wait(POLLIN, queued ? 0 : -1)) continue;
             char h[8]; int got = SSL_read(ssl,h,1);
             if (got <= 0) {
                 if (SSL_get_error(ssl,got) == SSL_ERROR_WANT_READ) continue;

@@ -22,6 +22,7 @@ echo "0f4c7ea210c3f35c6359b5760c36c397a5ff8ace0a353940d2ff0aad978a9463  $tmp/key
 mkdir -p "$tmp/lists/partial"
 echo "deb [arch=arm64 signed-by=$tmp/key.gpg] $url/ ./" > "$tmp/source.list"
 apt=(apt-get -o "Dir::Etc::sourcelist=$tmp/source.list" -o Dir::Etc::sourceparts=-
-    -o "Dir::State::lists=$tmp/lists" -o APT::Architecture=arm64 -o "APT::Sandbox::User=$(id -un)")
+    -o "Dir::State::lists=$tmp/lists" -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=
+    -o APT::Architecture=arm64 -o "APT::Sandbox::User=$(id -un)")
 "${apt[@]}" update
 (cd "$out" && "${apt[@]}" download "${packages[@]}")
