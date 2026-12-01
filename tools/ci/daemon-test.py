@@ -57,7 +57,7 @@ def camctl(*args, error=None):
     if error:
         assert p.returncode and error in p.stderr, (p.stdout, p.stderr)
     else:
-        p.check_returncode()
+        assert p.returncode == 0, p.stderr
     return p.stdout
 
 
