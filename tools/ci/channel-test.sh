@@ -43,6 +43,12 @@ grep -Fx "source_snapshot=$(python3 "$repo/channels.py" snapshot "file://$work/s
 grep -Fx "target_snapshot=$(python3 "$repo/channels.py" snapshot "file://$work/staged")" staged.outputs
 (cd staged/testing && sha256sum --quiet -c ../../tested.sha256)
 snapshot staged/testing > testing.sha256
+# The next RC must reuse vendor bytes even if that version is only in testing.
+mkdir vendor empty
+cp "$current"/microduck-speech-runtime-dev_*.deb vendor/
+printf 'rebuilt\n' >> vendor/microduck-speech-runtime-dev_*.deb
+python3 "$repo/channels.py" reuse-vendors vendor empty "file://$work/staged" --key key.gpg
+cmp vendor/microduck-speech-runtime-dev_*.deb "$current"/microduck-speech-runtime-dev_*.deb
 
 # APT selects stable by default; subscribing to testing is an explicit choice.
 mkdir -p lists/partial

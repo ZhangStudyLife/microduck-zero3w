@@ -150,9 +150,7 @@ jobs:
       - name: Get signed previous packages
         run: |
           bash packaging/apt-repo/download-previous.sh out/previous
-          for deb in out/previous/*.deb; do
-            if [ -f "out/current/${deb##*/}" ]; then cp "$deb" out/current/; fi
-          done
+          python3 packaging/apt-repo/channels.py reuse-vendors out/current out/previous "$APT_URL"
       - uses: actions/cache@v4
         with:
           path: out/base

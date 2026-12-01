@@ -130,6 +130,25 @@ def check_shared(source, stable):
             raise ValueError(f"different bytes already published for {deb.name}")
 
 
+def reuse_published(current, previous, url, key):
+    # A fixed-version runtime or model can first appear in an earlier RC.
+    vendor = {p for pattern in ("microduck-speech-runtime*.deb", "microduck-voice-models_*.deb")
+              for p in current.glob(pattern)}
+    missing = []
+    for deb in vendor:
+        if (previous / deb.name).exists():
+            shutil.copyfile(previous / deb.name, deb)
+        else:
+            missing.append(deb)
+    if missing:
+        with tempfile.TemporaryDirectory() as work:
+            channel = Path(work) / "testing"
+            if mirror(f"{url.rstrip('/')}/testing", channel, key, optional=True):
+                for deb in missing:
+                    if (channel / deb.name).exists():
+                        shutil.copyfile(channel / deb.name, deb)
+
+
 def prepare(args):
     site, key = args.site.resolve(), args.key.resolve()
     stable = mirror(args.url, site, key)
@@ -201,6 +220,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("snapshot").add_argument("url")
+    reuse = commands.add_parser("reuse-vendors")
+    reuse.add_argument("current", type=Path)
+    reuse.add_argument("previous", type=Path)
+    reuse.add_argument("url")
     build = commands.add_parser("prepare")
     for sub in (commands.add_parser("version"), build):
         sub.add_argument("upstream")
@@ -208,12 +231,15 @@ if __name__ == "__main__":
     build.add_argument("commit")
     build.add_argument("url")
     build.add_argument("site", type=Path)
-    build.add_argument("--key", type=Path, default=HERE / "microduck.gpg")
+    for sub in (reuse, build):
+        sub.add_argument("--key", type=Path, default=HERE / "microduck.gpg")
     build.add_argument("--debs", type=Path)
     options = parser.parse_args()
     if options.command == "version":
         print(candidate_version(options.upstream, options.tag))
     elif options.command == "snapshot":
         print(live_snapshot(options.url))
+    elif options.command == "reuse-vendors":
+        reuse_published(options.current, options.previous, options.url, options.key)
     else:
         prepare(options)
