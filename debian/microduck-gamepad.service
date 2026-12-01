@@ -11,6 +11,7 @@ RuntimeDirectoryMode=0750
 UMask=0007
 Type=notify
 ExecStart=/usr/libexec/microduck/gamepadd
+NoNewPrivileges=yes
 Restart=on-failure
 RestartSec=2
 

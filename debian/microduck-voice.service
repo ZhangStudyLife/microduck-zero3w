@@ -10,6 +10,7 @@ RuntimeDirectoryMode=0750
 UMask=0007
 EnvironmentFile=-/etc/microduck/secrets.env
 ExecStart=/usr/libexec/microduck/fridayd live
+NoNewPrivileges=yes
 Restart=on-failure
 RestartSec=2
 

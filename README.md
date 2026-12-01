@@ -8,7 +8,7 @@ sudo sh -c 'install -d -m 0755 /etc/apt/keyrings && curl -fsSL https://zhangstud
 
 首次安装完成后执行 `sudo reboot`，让设备树和串口配置生效。后续升级直接运行 `sudo apt update && sudo apt upgrade`。
 
-目标平台为 Radxa Zero 3W、RK3566、Debian 12 Bookworm arm64。摄像头、IMU、蓝牙手柄、语音和网页调试台默认启动。整机包还安装舵机控制服务，手动启用后才接管 S288 总线。
+目标平台为 Radxa Zero 3W、RK3566、Debian 12 Bookworm arm64。整机包安装六个应用服务。摄像头、IMU、蓝牙手柄、语音和网页调试台默认启动，`microduck-control.service` 默认禁用，手动启用后由 `robotd` 接管 S288 总线。
 
 - [架构、包清单与构建步骤](docs/architecture.md)
 - [摄像头](daemons/cam/README.md) · [手柄](daemons/gamepad/README.md) · [语音](daemons/voice/README.md) · [网页与 IMU 协议](daemons/view/README.md)
@@ -16,7 +16,9 @@ sudo sh -c 'install -d -m 0755 /etc/apt/keyrings && curl -fsSL https://zhangstud
 - [语音运行库打包](packaging/speech-runtime/README.md) · [rsdk CLI 镜像](image/rsdk/README.md)
 - [AIC8800 排查记录](docs/bluetooth-aic8800-notes.md) · [无线启动验收](tools/radio-audit/README.md)
 
-重启后运行板端验收。命令检查五个服务、Unix socket、硬件组、八个设备树 overlay 和网页，并读取相机、IMU、手柄与语音状态。未接 IMU 或手柄时会显示离线。检查失败时返回非零退出码。
+重启后运行 `microduck-tools` 提供的 `microduck-selftest`。它检查五个自启应用、蓝牙服务与 hci0、Unix socket、硬件组、默认启动项的八个 overlay 和串口，以及网页、相机和语音状态。它也核对舵机 unit 已安装。默认禁用时显示 `SKIP`，启用后要求服务为 `active` 且 `control/control.sock` 存在。
+
+命令在临时目录验证 `microduck.list` 的签名和包索引，离线验收可加 `--offline`。可选外设未连接时显示 `SKIP`，必检项失败时返回非零退出码。
 
 ```sh
 sudo -u microduck microduck-selftest
@@ -24,9 +26,9 @@ sudo -u microduck microduck-selftest
 
 网页调试台使用板子局域网 IPv4 地址的 8080 端口。云端语音密钥和手柄地址的格式见 `/etc/microduck/secrets.env.example` 和 `/etc/microduck/gamepad.conf.example`。首次配置密钥时以 root 和 0600 权限创建 `secrets.env`。
 
-运行 `microduck-asr-model` 可列出六个可选离线识别模型。按需安装一个模型，例如 `sudo microduck-asr-model cpu-zipformer-small`。工具从 sherpa-onnx 上游下载，并在写入 `/usr/share/microduck/models/asr` 前逐项验证 SHA-256。再次运行会先核对已安装文件。整机安装默认携带唤醒与 VAD 模型。
+`microduck-tools` 还提供 `microduck-asr-model`，直接运行可列出六个可选离线识别模型。按需安装一个模型，例如 `sudo microduck-asr-model cpu-zipformer-small`。工具从 sherpa-onnx 上游下载，并在写入 `/usr/share/microduck/models/asr` 前逐项验证 SHA-256。再次运行会先核对已安装文件。整机安装默认携带唤醒与 VAD 模型。
 
-BSP 通过 systemd 配置硬件看门狗，目标超时为 30 秒。持久日志空间限制为 256 MiB，内存日志为 32 MiB。管理员可在 `/etc/systemd/system.conf.d/` 和 `/etc/systemd/journald.conf.d/` 用排序靠后的配置覆盖。
+BSP 通过 systemd 配置硬件看门狗，目标超时为 30 秒。journal 跨重启保留，持久日志空间限制为 200 MiB，内存日志为 64 MiB。管理员可在 `/etc/systemd/system.conf.d/` 和 `/etc/systemd/journald.conf.d/` 用排序靠后的配置覆盖。
 
 ## 构建输入
 

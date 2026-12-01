@@ -35,6 +35,11 @@ reject() {
 snapshot() {
     (cd "$1" && sha256sum ./*.deb InRelease Release Release.gpg Packages Packages.gz)
 }
+if ! dpkg --compare-versions "$version" gt "$old"; then
+    reject "already stable or superseded" prepare "$tag-rc.1" "$commit" stable refused --debs "$current"
+    echo "Verified publication refuses $version against stable $old." | tee -a "${GITHUB_STEP_SUMMARY:-/dev/null}"
+    exit 0
+fi
 snapshot stable > stable.sha256
 (cd "$current" && sha256sum ./*.deb) > tested.sha256
 prepare "$tag-rc.1" "$commit" stable staged --debs "$current" > staged.outputs
