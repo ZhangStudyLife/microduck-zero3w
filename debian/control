@@ -30,7 +30,7 @@ Description: Public C++17 headers and CMake targets for MicroDuck
 
 Package: microduck-tools
 Architecture: arm64
-Depends: ${misc:Depends}, ${shlibs:Depends}, libmicroduck0 (= ${binary:Version})
+Depends: ${misc:Depends}, ${shlibs:Depends}, libmicroduck0 (= ${binary:Version}), python3, curl, ca-certificates
 Description: MicroDuck servo, IMU, audio and speech command-line tools
  Part of the MicroDuck robot software for Debian Bookworm on RK3566.
 

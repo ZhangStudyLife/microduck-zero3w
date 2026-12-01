@@ -1,3 +1,4 @@
 usr/libexec/microduck/gamepadd
 usr/bin/gamepadctl
 etc/microduck/gamepad.conf
+etc/microduck/gamepad.conf.example

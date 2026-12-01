@@ -77,6 +77,13 @@ echo "microduck groups: $groups"
 for group in video render dialout input audio gpio spi spidev; do
     [[ " $groups " == *" $group "* ]] || { echo "missing group: $group" >&2; exit 1; }
 done
+test -x /usr/bin/microduck-selftest
+test "$(microduck-asr-model | wc -l)" -eq 6
+test -r /etc/microduck/secrets.env.example
+test -r /etc/microduck/gamepad.conf.example
+grep -Fx 'RuntimeWatchdogSec=30s' /usr/lib/systemd/system.conf.d/50-microduck-watchdog.conf
+grep -Fx 'SystemMaxUse=256M' /usr/lib/systemd/journald.conf.d/50-microduck-limits.conf
+grep -Fx 'RuntimeMaxUse=32M' /usr/lib/systemd/journald.conf.d/50-microduck-limits.conf
 
 # nspawn command mode does not run systemd's RuntimeDirectory setup.
 install -d -m 0750 -o microduck -g microduck /run/microduck/{cam,imu,view}

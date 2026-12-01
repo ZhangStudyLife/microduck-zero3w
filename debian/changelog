@@ -2,6 +2,8 @@ microduck (0.1.3) bookworm; urgency=medium
 
   * Harden daemon IPC and audio boundaries and test installed services.
   * Stage tested archives in a signed APT channel and promote the same bytes.
+  * Provide board acceptance checks, optional ASR model installation and
+    watchdog and journal settings for new installations.
 
  -- ZhangStudyLife <174326754+ZhangStudyLife@users.noreply.github.com>  Wed, 02 Dec 2026 01:18:00 +0800
 

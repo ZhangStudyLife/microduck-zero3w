@@ -2,5 +2,7 @@ boot/dtbo/*.dtbo
 usr/libexec/microduck/bsp
 usr/share/microduck/bsp
 usr/lib/sysusers.d/microduck.conf
+usr/lib/systemd/system.conf.d/50-microduck-watchdog.conf
+usr/lib/systemd/journald.conf.d/50-microduck-limits.conf
 lib/systemd/system/*
 lib/udev/rules.d/*

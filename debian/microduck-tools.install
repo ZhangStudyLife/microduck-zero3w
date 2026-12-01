@@ -4,3 +4,6 @@ usr/bin/micctl
 usr/bin/speakerctl
 usr/bin/doubao-asrctl
 usr/bin/asrctl
+usr/bin/microduck-selftest
+usr/bin/microduck-asr-model
+usr/share/microduck/asr-models.json
