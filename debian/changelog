@@ -1,18 +1,18 @@
 microduck (0.1.2) bookworm; urgency=medium
 
-  * Validate camera frames across ring reuse and bound MPP and ASR waits and queues.
-  * Preserve local boot settings on upgrade and test packages before publication.
+  * Validate reused camera frames and bound MPP waits and ASR queues.
+  * Preserve local boot settings on upgrade and test package installation.
 
- -- MicroDuck maintainers <microduck@localhost>  Tue, 01 Dec 2026 22:16:49 +0800
+ -- ZhangStudyLife <174326754+ZhangStudyLife@users.noreply.github.com>  Tue, 01 Dec 2026 22:16:49 +0800
 
 microduck (0.1.1) bookworm; urgency=medium
 
   * Grant the service user render and spidev group access.
 
- -- MicroDuck maintainers <microduck@localhost>  Tue, 01 Dec 2026 16:32:39 +0800
+ -- ZhangStudyLife <174326754+ZhangStudyLife@users.noreply.github.com>  Tue, 01 Dec 2026 16:32:39 +0800
 
 microduck (0.1.0) bookworm; urgency=medium
 
   * Package the Zero 3W libraries, daemons, tools and board support.
 
- -- MicroDuck maintainers <microduck@localhost>  Mon, 30 Nov 2026 12:00:00 +0800
+ -- ZhangStudyLife <174326754+ZhangStudyLife@users.noreply.github.com>  Mon, 30 Nov 2026 12:00:00 +0800
