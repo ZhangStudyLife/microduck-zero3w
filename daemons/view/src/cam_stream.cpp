@@ -14,7 +14,6 @@
 
 namespace {
 using Bytes = std::vector<uint8_t>;
-constexpr size_t ring_size = size_t(CAM_RING_SLOTS) * CAM_RING_SLOT_SIZE;
 constexpr timeval second{1, 0};
 
 void u32(Bytes& b, uint32_t n) {
@@ -192,8 +191,10 @@ void CamStream::close_source() {
     evtimer_del(retry_);
     if (read_) event_free(read_);
     if (fd_ >= 0) close(fd_);
-    if (ring_) munmap(ring_, ring_size);
+    if (ring_) munmap(ring_, CAM_RING_BYTES);
     read_ = nullptr; fd_ = -1; ring_ = nullptr;
+    last_seq_ = 0;
+    wait_keyframe_ = true;
     init_segment_.clear(); vps_.clear(); sps_.clear(); pps_.clear();
 }
 
@@ -212,9 +213,9 @@ bool CamStream::map_ring() {
     auto count = (c->cmsg_len - CMSG_LEN(0)) / sizeof(int);
     struct stat st{};
     if (count == 1 && !(msg.msg_flags & (MSG_CTRUNC | MSG_TRUNC)) && n == sizeof(info) &&
-        info.magic == 0x4D43414D && info.version == 1 && info.slot_count == CAM_RING_SLOTS &&
-        info.slot_size == CAM_RING_SLOT_SIZE && fstat(fds[0], &st) == 0 && st.st_size >= off_t(ring_size)) {
-        auto* ptr = mmap(nullptr, ring_size, PROT_READ, MAP_SHARED, fds[0], 0);
+        info.magic == CamStreamInit{}.magic && info.version == CamStreamInit{}.version && info.slot_count == CAM_RING_SLOTS &&
+        info.slot_size == CAM_RING_SLOT_SIZE && fstat(fds[0], &st) == 0 && st.st_size >= off_t(CAM_RING_BYTES)) {
+        auto* ptr = mmap(nullptr, CAM_RING_BYTES, PROT_READ, MAP_SHARED, fds[0], 0);
         if (ptr != MAP_FAILED) ring_ = static_cast<uint8_t*>(ptr);
     }
     for (size_t i = 0; i < count; ++i) close(fds[i]);
@@ -227,8 +228,18 @@ bool CamStream::read_frames() {
         auto n = recv(fd_, &d, sizeof(d), MSG_TRUNC);
         if (n < 0) return errno == EAGAIN || errno == EINTR;
         if (n != sizeof(d)) return false;
-        if (d.slot < CAM_RING_SLOTS && d.offset == d.slot * CAM_RING_SLOT_SIZE &&
-            d.size && d.size <= CAM_RING_SLOT_SIZE) frame(d);
+        if (d.slot >= CAM_RING_SLOTS || d.offset != d.slot * CAM_RING_SLOT_SIZE ||
+            !d.size || d.size > CAM_RING_SLOT_SIZE) continue;
+        payload_.resize(d.size);
+        const bool current = cam_copy_slot(ring_, d, payload_.data());
+        if (!current || d.seq != last_seq_ + 1) {
+            if (!wait_keyframe_ && !(d.flags & CAM_FRAME_MJPEG)) request_keyframe();
+            wait_keyframe_ = true;
+        }
+        if (!current || (wait_keyframe_ && !(d.flags & (CAM_FRAME_KEYFRAME | CAM_FRAME_MJPEG)))) continue;
+        wait_keyframe_ = false;
+        frame(d);
+        last_seq_ = d.seq;
     }
     return true;
 }
@@ -248,7 +259,7 @@ void CamStream::read_source() {
 }
 
 void CamStream::frame(const CamFrameDesc& d) {
-    const uint8_t* p = ring_ + d.offset;
+    const uint8_t* p = payload_.data();
     if (webrtc_ && webrtc_->size()) webrtc_->on_frame(d, p);
     bool jpeg = d.flags & CAM_FRAME_MJPEG, h265 = d.flags & CAM_FRAME_H265, idr = false;
     unsigned codec = d.flags & (CAM_FRAME_MJPEG | CAM_FRAME_H265);
@@ -316,6 +327,5 @@ void CamStream::frame(const CamFrameDesc& d) {
         }
         evhttp_send_reply_chunk(v.req, chunk_);
     }
-    last_seq_ = d.seq;
     if (!total_viewers()) close_source();
 }

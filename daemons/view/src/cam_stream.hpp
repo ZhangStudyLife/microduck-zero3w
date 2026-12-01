@@ -56,6 +56,7 @@ private:
     uint8_t* ring_ = nullptr;
     uint32_t generation_ = 0;
     uint64_t last_seq_ = 0;
+    bool wait_keyframe_ = true;
     std::list<Viewer> viewers_;
-    std::vector<uint8_t> init_segment_, vps_, sps_, pps_, sample_, header_;
+    std::vector<uint8_t> payload_, init_segment_, vps_, sps_, pps_, sample_, header_;
 };

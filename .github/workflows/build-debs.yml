@@ -2,15 +2,10 @@ name: Build Bookworm arm64 packages
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
   pull_request:
     branches: [main]
   workflow_dispatch:
-    inputs:
-      publish_apt:
-        description: Publish the APT repository to GitHub Pages
-        type: boolean
-        default: true
 permissions:
   contents: read
 
@@ -45,19 +40,18 @@ jobs:
           EOF
           apt-get update && apt-get install -y --no-install-recommends rknpu2-rk356x
 
-      - name: Set the Debian version from the release tag
-        if: github.ref_type == 'tag'
+      - name: Select Debian package version
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -eu
-          version=${GITHUB_REF_NAME#v}
-          if [ "$(dpkg-parsechangelog -SVersion)" != "$version" ]; then
-            {
-              printf 'microduck (%s) bookworm; urgency=medium\n\n' "$version"
-              printf '  * Release %s.\n\n' "$GITHUB_REF_NAME"
-              printf ' -- MicroDuck maintainers <microduck@localhost>  %s\n\n' "$(date -R)"
-              cat debian/changelog
-            } > debian/changelog.new
-            mv debian/changelog.new debian/changelog
+          version=$(dpkg-parsechangelog -SVersion)
+          if [ "$GITHUB_EVENT_NAME/$GITHUB_REF_TYPE" = push/tag ]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+          else
+            build=ci
+            if [ -n "$PR_NUMBER" ]; then build=pr$PR_NUMBER; fi
+            sed -i "1s/($version)/($version~$build.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT)/" debian/changelog
           fi
 
       - name: Build locked speech packages and install build dependencies
@@ -69,6 +63,16 @@ jobs:
           apt-get install -y --no-install-recommends ./out/debs/microduck-speech-runtime_*.deb ./out/debs/microduck-speech-runtime-dev_*.deb
           apt-get build-dep -y --no-install-recommends .
 
+      - name: CTest with AddressSanitizer and UndefinedBehaviorSanitizer
+        env:
+          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+        run: |
+          set -eu
+          cmake -S . -B /tmp/microduck-sanitized -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          cmake --build /tmp/microduck-sanitized --target microduck-regression -j2
+          ctest --test-dir /tmp/microduck-sanitized --output-on-failure --no-tests=error
+
       - name: Build native Debian packages
         run: |
           set -eu
@@ -79,18 +83,64 @@ jobs:
           done
           ls -lh out/debs
 
+      - name: Check project packages with Lintian
+        run: |
+          set -eu
+          apt-get install -y --no-install-recommends lintian
+          version=$(dpkg-parsechangelog -SVersion)
+          lintian --allow-root --fail-on error out/debs/*_"${version}"_arm64.deb
+
       - uses: actions/upload-artifact@v4
         with:
           name: microduck-bookworm-debs
           path: src/out/debs/*.deb
           if-no-files-found: error
 
-  publish-apt:
+  install-test:
     needs: packages
-    if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && inputs.publish_apt)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify release tag belongs to main
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - uses: actions/download-artifact@v4
+        with:
+          name: microduck-bookworm-debs
+          path: out/current
+      - name: Get signed previous packages
+        run: bash packaging/apt-repo/download-previous.sh out/previous
+      - uses: actions/cache@v4
+        with:
+          path: out/base
+          key: radxa-arm64-rootfs-${{ hashFiles('image/base.lock') }}
+      - name: Install, downgrade and upgrade in clean Radxa Bookworm
+        timeout-minutes: 30
+        run: |
+          set -eu
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends systemd-container dpkg-dev
+          mkdir -p out/base
+          read -r digest url < <(awk '/\.rootfs\.tar\.xz$/{print;exit}' image/base.lock)
+          base=out/base/${url##*/}
+          if [ ! -e "$base" ]; then curl -fL --retry 2 "$url" -o "$base"; fi
+          echo "$digest  $base" | sha512sum -c -
+          sudo bash tools/ci/install-test.sh "$base" out/current out/previous
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        with:
+          name: previous-release-debs
+          path: out/previous/*.deb
+          if-no-files-found: error
+
+  publish-apt:
+    needs: install-test
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     permissions:
-      contents: read
+      contents: write
       pages: write
       id-token: write
     concurrency:
@@ -104,12 +154,40 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           name: microduck-bookworm-debs
-          path: site
+          path: release
+      - uses: actions/download-artifact@v4
+        with:
+          name: previous-release-debs
+          path: previous
 
       - name: Generate APT indexes
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
           sudo apt-get update && sudo apt-get install -y --no-install-recommends apt-utils gnupg
+          latest=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')
+          if [ -n "$latest" ]; then dpkg --compare-versions "${latest#v}" le "${GITHUB_REF_NAME#v}"; fi
+          for deb in previous/*.deb; do
+            if [ -f "release/${deb##*/}" ]; then cp "$deb" release/; fi
+          done
+          (cd release && sha256sum *.deb > SHA256SUMS)
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes
+          fi
+          if gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' | grep -Fxq SHA256SUMS; then
+            gh release download "$GITHUB_REF_NAME" --dir archived
+            diff <(ls -1 release) <(ls -1 archived)
+            (cd archived && sha256sum --strict -c SHA256SUMS)
+            cp archived/*.deb release/
+          else
+            test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
+            gh release upload "$GITHUB_REF_NAME" release/*.deb --clobber
+            gh release upload "$GITHUB_REF_NAME" release/SHA256SUMS
+          fi
+          mkdir site
+          cp previous/*.deb site/
+          cp release/*.deb site/
           packaging/apt-repo/build-repo.sh site
 
       - name: Sign and prepare the public APT repository
@@ -145,3 +223,7 @@ jobs:
           path: site
       - id: deployment
         uses: actions/deploy-pages@v4
+      - name: Publish archived packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest

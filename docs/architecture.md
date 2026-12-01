@@ -27,7 +27,7 @@
 | /usr/share/microduck/models/voice | 英文、双语 Zipformer 和 TCN 唤醒资源 |
 | /usr/share/microduck/models/asr | Silero VAD 和所选本地识别引擎的 profile 子目录 |
 
-BSP 将三个自定义 DTBO 安装到 /boot/dtbo，并启用清单中的五个官方 overlay；configure 阶段更新调试串口速率、默认启动 target 和 U-Boot 配置，硬件变更在下次启动生效。移除 BSP 时刷新引导配置，保留已有官方 overlay 选择、用户和管理员启动设置。
+BSP 将三个自定义 DTBO 安装到 /boot/dtbo。首次安装启用五个官方 overlay，设置串口、蓝牙服务及默认启动目标。升级继续刷新 U-Boot 配置，保留管理员对 overlay、串口和默认 target 的选择。
 
 ## 包的边界
 
@@ -92,7 +92,7 @@ deb [signed-by=/etc/apt/keyrings/microduck.gpg] https://zhangstudylife.github.io
 - 路线 B 在具备 systemd-nspawn、guestfish、gdisk、parted、xz、dpkg-scanpackages 和网络访问的 Linux arm64 主机上执行 `sudo image/build-from-official-rootfs.sh DEBS_DIR OUTPUT_DIR`。准备容纳 rootfs、未压缩 tar 和磁盘镜像的临时空间。脚本按 base.lock 下载、校验两个实际输入，在独立 rootfs 中安装元包，使用官方分区和 bootloader 配方生成压缩镜像。此路线保留 KDE 软件包，默认进入 multi-user.target。
 - 路线 C 在配置好的 rsdk 开发环境执行 `image/rsdk/build.sh DEBS_DIR OUTPUT_DIR`，按 rsdk.lock 浅检出源码并初始化子模块，从 bookworm cli 生成无桌面镜像。两条路线均使用当前可用的 Debian/Radxa 依赖仓。
 - 推送到 `main`、向 `main` 发起 PR、推送 `v*` 标签或手动运行 `build-debs.yml` 都会构建软件包。`packages` 在 GitHub 托管的 `ubuntu-24.04-arm` 上使用 `debian:bookworm` 容器原生构建。容器校验 Radxa keyring 包的 SHA-256 后启用 `bookworm` 和 `rk3566-bookworm` 两个签名源，分别获取 RKNN 和 MPP 依赖。十个主包和三个按锁文件构建的语音包一并上传为 `microduck-bookworm-debs`。
-- 标签构建使用去掉 `v` 前缀的版本号。若与 `debian/changelog` 不同，工作流在该文件顶部加入一条发布记录，十个主包使用新版本。语音运行库和模型沿用各自的锁定版本。标签构建成功后自动运行 `publish-apt`。手动运行分支构建时，`publish_apt` 默认开启，取消勾选即可只生成包。
+- PR 生成带 ~pr 后缀的候选包，手动构建只上传产物。CI 在原生 ARM64 上跑带 ASan/UBSan 的 CTest 和 Lintian，并在锁定的 Radxa Bookworm 根文件系统中真实安装、降级、再升级。正式标签须与 debian/changelog 版本匹配，且属于 main 历史。通过后发布签名 APT 索引，保留本版及上一版，并在 GitHub Release 归档当前包与 SHA256SUMS。
 - 镜像工作流 `build-image.yml` 仍由手动触发，使用自托管的 `microduck-image` ARM64 runner，从指定包构建 run 下载同名产物并制镜。该主机需具备相应的非交互 sudo 权限，路线 C 还需预装 rsdk 构建工具。
 - 板端验收顺序为安装元包、重启、核对八个 overlay 与串口、检查五个 unit，再测试手柄输入/振动、IMU 高速流、摄像头推流/保存、语音唤醒和 ASR 切换、网页资源与控制接口。配置密钥和实际识别模型后验证云端及本地识别。
 

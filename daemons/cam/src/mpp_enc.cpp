@@ -73,7 +73,7 @@ bool MppEnc::open(const MppEncConfig& config) {
     if (ctx_) return fail(EBUSY);
     auto coding = config.codec == CamCodec::H264 ? MPP_VIDEO_CodingAVC :
                   config.codec == CamCodec::H265 ? MPP_VIDEO_CodingHEVC : MPP_VIDEO_CodingMJPEG;
-    RK_S64 timeout = MPP_POLL_BLOCK;
+    RK_S64 timeout = timeout_ms;
     if (mpp_create(&ctx_, &mpi_) != MPP_OK ||
         mpi_->control(ctx_, MPP_SET_INPUT_TIMEOUT, &timeout) != MPP_OK ||
         mpi_->control(ctx_, MPP_SET_OUTPUT_TIMEOUT, &timeout) != MPP_OK ||
@@ -124,12 +124,13 @@ bool MppEnc::encode(int buf_index, uint64_t pts_ns, void* out_buf, size_t out_ca
     mpp_frame_set_buffer(frame, buffers_[buf_index]);
     const auto result = mpi_->encode_put_frame(ctx_, frame);
     mpp_frame_deinit(&frame);
-    if (result != MPP_OK) return fail(EIO);
+    if (result != MPP_OK) return fail(result == MPP_ERR_TIMEOUT ? ETIMEDOUT : EIO);
 
     MppPacket pkt{};
     const auto received = mpi_->encode_get_packet(ctx_, &pkt);
     int error = 0;
-    if (received != MPP_OK || !pkt) error = EIO;
+    if (received == MPP_ERR_TIMEOUT || (received == MPP_OK && !pkt)) error = ETIMEDOUT;
+    else if (received != MPP_OK) error = EIO;
     else {
         const auto size = mpp_packet_get_length(pkt);
         RK_S32 intra = 1; // 每个 JPEG 都能独立解码

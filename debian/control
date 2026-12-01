@@ -1,7 +1,7 @@
 Source: microduck
 Section: misc
 Priority: optional
-Maintainer: MicroDuck maintainers <microduck@localhost>
+Maintainer: ZhangStudyLife <174326754+ZhangStudyLife@users.noreply.github.com>
 Build-Depends: debhelper-compat (= 13), cmake, pkg-config, device-tree-compiler,
  librockchip-mpp-dev, libevent-dev, libjson-c-dev, libssl-dev, libsrtp2-dev,
  libsystemd-dev, libevdev-dev, zlib1g-dev, microduck-speech-runtime-dev

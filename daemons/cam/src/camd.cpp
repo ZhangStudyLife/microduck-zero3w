@@ -25,7 +25,6 @@
 
 namespace {
 constexpr int64_t second = 1000000000;
-constexpr size_t ring_size = CAM_RING_SLOTS * CAM_RING_SLOT_SIZE;
 constexpr char ok[] = R"({"ok":true})";
 constexpr char invalid[] = R"({"ok":false,"error":"arguments"})";
 
@@ -247,6 +246,7 @@ void CameraService::capture() {
     const uint32_t slot = seq_ % CAM_RING_SLOTS, offset = slot * CAM_RING_SLOT_SIZE;
     size_t size{};
     bool key{};
+    cam_begin_slot(data_, slot);
     const bool encoded = enc_.encode(frame.index, frame.pts_ns, data_ + offset, CAM_RING_SLOT_SIZE,
                                      size, key);
     if (!encoded) {
@@ -264,6 +264,7 @@ void CameraService::capture() {
     const auto& c = cam_.active_config();
     CamFrameDesc desc{++seq_, frame.pts_ns, slot, offset, uint32_t(size), flags,
                       uint16_t(c.width), uint16_t(c.height), generation_};
+    cam_publish_slot(data_, slot, desc.seq);
     last_frame_ = now_ns();
     trim(last_frame_);
     window_.push_back({last_frame_, desc.size});
@@ -328,8 +329,8 @@ void CameraService::control() {
 void CameraService::run(int signals) {
     load(config_);
     ring_ = memfd_create("cam", MFD_CLOEXEC | MFD_ALLOW_SEALING);
-    check(ring_ >= 0 && ftruncate(ring_, ring_size) == 0, "memfd");
-    data_ = static_cast<uint8_t*>(mmap(nullptr, ring_size, PROT_READ | PROT_WRITE, MAP_SHARED, ring_, 0));
+    check(ring_ >= 0 && ftruncate(ring_, CAM_RING_BYTES) == 0, "memfd");
+    data_ = static_cast<uint8_t*>(mmap(nullptr, CAM_RING_BYTES, PROT_READ | PROT_WRITE, MAP_SHARED, ring_, 0));
     check(data_ != MAP_FAILED, "mmap");
     check(fcntl(ring_, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_FUTURE_WRITE | F_SEAL_SEAL) == 0, "seal");
     int64_t next_state = 0;
@@ -383,7 +384,7 @@ void CameraService::run(int signals) {
         changed_ = false;
     }
     stop();
-    munmap(data_, ring_size);
+    munmap(data_, CAM_RING_BYTES);
     close(ring_);
 }
 } // namespace

@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.18)
-project(MicroDuck VERSION 0.1.0 LANGUAGES CXX)
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/debian/changelog" release_line LIMIT_COUNT 1)
+string(REGEX MATCH "[0-9]+\\.[0-9]+\\.[0-9]+" microduck_version "${release_line}")
+project(MicroDuck VERSION ${microduck_version} LANGUAGES CXX)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/debian/changelog")
 
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -76,6 +79,11 @@ foreach(mod cam imu gamepad voice view)
 endforeach()
 if(MICRODUCK_BUILD_BSP)
     add_subdirectory(bsp/zero3w)
+endif()
+
+include(CTest)
+if(BUILD_TESTING)
+    add_subdirectory(tests)
 endif()
 
 set(cmake_dir "${CMAKE_INSTALL_LIBDIR}/cmake/MicroDuck")
