@@ -104,7 +104,7 @@ sudo apt-get -t testing install microduck-zero3w-full
 
 ## 镜像与 CI
 
-- 路线 B 在具备 systemd-nspawn、guestfish、gdisk、parted、xz、dpkg-scanpackages 和网络访问的 Linux arm64 主机上执行 `sudo image/build-from-official-rootfs.sh DEBS_DIR OUTPUT_DIR`。准备容纳 rootfs、未压缩 tar 和磁盘镜像的临时空间。脚本按 base.lock 下载、校验两个实际输入，在独立 rootfs 中安装元包，使用官方分区和 bootloader 配方生成压缩镜像。此路线保留 KDE 软件包，默认进入 multi-user.target。
+- 路线 B 在支持 loop 设备的 Linux arm64 主机上执行 `sudo image/build-from-official-rootfs.sh DEBS_DIR OUTPUT_DIR`。脚本按 base.lock 校验 Radxa 官方 b1 磁盘镜像的 SHA-512，将根分区扩大 1 GiB，在 systemd-nspawn 中安装元包，随后只读挂载成品、比对 Rockchip 引导区并压缩。所需软件包见制镜工作流。镜像保留官方 KDE 软件包，默认进入 multi-user.target。
 - 路线 C 在配置好的 rsdk 开发环境执行 `image/rsdk/build.sh DEBS_DIR OUTPUT_DIR`，按 rsdk.lock 浅检出源码并初始化子模块，从 bookworm cli 生成无桌面镜像。两条路线均使用当前可用的 Debian/Radxa 依赖仓。
 - `main`、PR、手动运行和候选标签触发 ARM64 构建。`packages` 在 GitHub 托管的 `ubuntu-24.04-arm` 上使用 `debian:bookworm` 容器。容器校验 Radxa keyring 包的 SHA-256，启用 `bookworm` 和 `rk3566-bookworm` 两个签名源获取 RKNN 和 MPP 依赖。
 - PR 包带 `~pr` 后缀，手动构建只上传产物。CI 运行 clang-tidy、ASan/UBSan CTest、核心代码覆盖率和 Lintian。`install-test` 在锁定的 Radxa Bookworm 根文件系统中做安装、降级、升级和真实守护进程测试，使用临时签名源演练晋级，最后将验过的 Debian 包及源码提交上传为 `microduck-bookworm-debs`。

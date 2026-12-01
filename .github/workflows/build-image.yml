@@ -57,8 +57,8 @@ jobs:
         if: inputs.route == 'official-b1'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends systemd-container guestfish qemu-system-arm gdisk parted dpkg-dev xz-utils
-          sudo env LIBGUESTFS_BACKEND=direct image/build-from-official-rootfs.sh out/runtime out
+          sudo apt-get install -y --no-install-recommends systemd-container cloud-guest-utils gdisk fdisk e2fsprogs dpkg-dev xz-utils
+          sudo image/build-from-official-rootfs.sh out/runtime out
       - name: Build with rsdk
         if: inputs.route == 'rsdk-cli'
         run: image/rsdk/build.sh out/runtime out

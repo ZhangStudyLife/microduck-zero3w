@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """用PTY模拟15台电机，不访问真实USB；测试真实串口驱动、调度和IPC。"""
+from functools import lru_cache
 import math
 import os
 from pathlib import Path
@@ -15,6 +16,8 @@ import threading
 import time
 
 
+# Most polls repeat the same bytes. Keep Python CRC work within the 1 ms reply window.
+@lru_cache(maxsize=256)
 def crc(data):
     value = 0xffffffff
     for word, in struct.iter_unpack('<I', data):
@@ -76,7 +79,7 @@ with tempfile.TemporaryDirectory(prefix='s288-bus-') as directory:
                     struct.pack_into('<iIHH', rx, 10, int(state['rotor'] * 32768 / (2 * math.pi)),
                                      state['error'], int(state['angle'] % 360 * 8192 / 360), 0)
                     try:
-                        os.write(master, rx + struct.pack('<I', crc(rx[2:])))
+                        os.write(master, rx + struct.pack('<I', crc(bytes(rx[2:]))))
                     except OSError:
                         return
         worker = threading.Thread(target=emulate, daemon=True)
@@ -124,7 +127,8 @@ with tempfile.TemporaryDirectory(prefix='s288-bus-') as directory:
         result = subprocess.run([sys.executable, cli, 'joint', 'move', '0', 'nan'], env=env, capture_output=True, text=True)
         assert result.returncode == 0 and result.stdout.startswith('IGNORED')
         ok('joint params 0 2 .03')
-        assert status()['kp'] == '2' and status()['target_deg'] == '50'
+        row = status()
+        assert row['kp'] == '2' and row['target_deg'] == '50', row
         state.update(angle=65, error=512, temperature=100)
         until(lambda: float(status()['joint_deg']) > 60)
         assert status()['enabled'] == '1'
