@@ -48,9 +48,12 @@ def serve(sock, scenario):
         # A full result followed by only the first byte of another frame exercises an interrupted read.
         sock.sendall(bytes([0x82, len(ready)]) + ready + (b"\x82" if scenario == "partial-close" else b""))
         if scenario == "success":
-            for seconds in (10, 5):
+            # SHA-256 of the client's two little-endian PCM blocks, before gzip and masking.
+            for seconds, digest in ((10, "670ab4a99ca0da2fbf7e663814608cdcc2f0a0a16f14816603e1e57eb3c10cba"),
+                                    (5, "bf6cd311eaf655b3ed13eade8a294b9126785e92ac883416aa55c7dd6be30430")):
                 kind, pcm = read_frame(stream)
-                assert kind == 0x20 and len(pcm) == 2 * seconds * 16000 and any(pcm)
+                assert kind == 0x20 and len(pcm) == 2 * seconds * 16000
+                assert hashlib.sha256(pcm).hexdigest() == digest
         if scenario != "partial-close":
             assert read_frame(stream) == (0x22, b"")
         if scenario == "success":
