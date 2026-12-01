@@ -1,0 +1,2 @@
+# Bluetooth address of your paired controller (bluetoothctl devices Paired).
+address=00:11:22:33:44:55

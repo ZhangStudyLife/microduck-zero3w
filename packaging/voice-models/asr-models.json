@@ -1,0 +1,108 @@
+{
+  "cpu-paraformer": {
+    "archive": "sherpa-onnx-streaming-paraformer-bilingual-zh-en.tar.bz2",
+    "files": {
+      "decoder.onnx": [
+        "decoder.int8.onnx",
+        "f3cca9f77bb9d93c8fcbfb63ae617b6b1ee96818df3aa3b151c40658fe38594f"
+      ],
+      "encoder.onnx": [
+        "encoder.int8.onnx",
+        "81a70226a8934e6ed92aa1d4fc486b428b5398e2f2619ed4897b7294cab90e9a"
+      ],
+      "tokens.txt": [
+        "tokens.txt",
+        "59aba8873a2ed1e122c25fee421e25f283b63290efbde85c1f01a853d83cb6e6"
+      ]
+    }
+  },
+  "cpu-zipformer": {
+    "archive": "sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20.tar.bz2",
+    "files": {
+      "decoder.onnx": [
+        "decoder-epoch-99-avg-1.int8.onnx",
+        "1a70c593d71e53f023f5f55b0b4cfff5055abb786ee3992e5f63dc2e273cc4fa"
+      ],
+      "encoder.onnx": [
+        "encoder-epoch-99-avg-1.int8.onnx",
+        "8fa764187a261844f859d7143ebaa563af5d10adfece4c18a8f414c88cba2a9b"
+      ],
+      "joiner.onnx": [
+        "joiner-epoch-99-avg-1.int8.onnx",
+        "1ed689c5ed19dbaa725d9d191bb4822b5f4855a39e1ffd28cbc1f340d25b2ee0"
+      ],
+      "tokens.txt": [
+        "tokens.txt",
+        "a8e0e4ec53810e433789b54a5c0134a7eaa2ffca595a6334d54c00da858841d3"
+      ]
+    }
+  },
+  "cpu-zipformer-small": {
+    "archive": "sherpa-onnx-streaming-zipformer-small-bilingual-zh-en-2023-02-16.tar.bz2",
+    "files": {
+      "decoder.onnx": [
+        "decoder-epoch-99-avg-1.int8.onnx",
+        "4b618d383af304cfae281dbf0a53e8bf442c2f0502256cd5694bd6567ebdd834"
+      ],
+      "encoder.onnx": [
+        "encoder-epoch-99-avg-1.int8.onnx",
+        "db6f51551762e40e549166fe041ea3e45464370b595e9ad23f06478ec3794fbb"
+      ],
+      "joiner.onnx": [
+        "joiner-epoch-99-avg-1.int8.onnx",
+        "bdda356d6f9b8c2d7cee9ee0e26075fa537490f7fd06520be408d287073667b9"
+      ],
+      "tokens.txt": [
+        "tokens.txt",
+        "a8e0e4ec53810e433789b54a5c0134a7eaa2ffca595a6334d54c00da858841d3"
+      ]
+    }
+  },
+  "rknn-paraformer": {
+    "archive": "sherpa-onnx-rk3566-10-seconds-paraformer-zh-2025-10-07.tar.bz2",
+    "files": {
+      "decoder.rknn": [
+        "decoder.rknn",
+        "39328c01305b2dee605524c3b094fbed318c3128d50a641ac65d5c341b70935b"
+      ],
+      "encoder.rknn": [
+        "encoder.rknn",
+        "92575f65d64fc991bbbfa5dedca84af1d35663cee10143c9cb9f63b66210a007"
+      ],
+      "predictor.rknn": [
+        "predictor.rknn",
+        "0b184035fc16ce4a42eaf604a828675ef5d7360654f5544df5fec412677a1217"
+      ],
+      "tokens.txt": [
+        "tokens.txt",
+        "59aba8873a2ed1e122c25fee421e25f283b63290efbde85c1f01a853d83cb6e6"
+      ]
+    }
+  },
+  "vad-paraformer": {
+    "archive": "sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2",
+    "files": {
+      "model.onnx": [
+        "model.int8.onnx",
+        "3ef6c19369b912f7caf3cef8e545c5ccd1a33d9d7ec792a46668dc41c4b229ec"
+      ],
+      "tokens.txt": [
+        "tokens.txt",
+        "4b2d964e18b9cf139b473003b6698fb2ed9a2a5ec55b93daa677b28f578897aa"
+      ]
+    }
+  },
+  "vad-sensevoice": {
+    "archive": "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2",
+    "files": {
+      "model.onnx": [
+        "model.int8.onnx",
+        "12ca1a2ae7ecf3e0019ef2822307ee0b5cadc9196569e379b4c4026f8205276d"
+      ],
+      "tokens.txt": [
+        "tokens.txt",
+        "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"
+      ]
+    }
+  }
+}

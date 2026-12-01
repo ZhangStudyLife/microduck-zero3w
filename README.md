@@ -15,13 +15,17 @@ sudo sh -c 'install -d -m 0755 /etc/apt/keyrings && curl -fsSL https://zhangstud
 - [语音运行库打包](packaging/speech-runtime/README.md) · [rsdk CLI 镜像](image/rsdk/README.md)
 - [AIC8800 排查记录](docs/bluetooth-aic8800-notes.md) · [无线启动验收](tools/radio-audit/README.md)
 
-重启后可检查五个服务的状态。
+重启后运行板端验收。命令检查五个服务、Unix socket、硬件组、八个设备树 overlay 和网页，并读取相机、IMU、手柄与语音状态。未接 IMU 或手柄时会显示离线。检查失败时返回非零退出码。
 
 ```sh
-systemctl status microduck-{cam,imu,gamepad,voice,view}
+sudo -u microduck microduck-selftest
 ```
 
-网页调试台使用板子局域网 IPv4 地址的 8080 端口。语音云端识别的密钥由管理员写入 /etc/microduck/secrets.env。
+网页调试台使用板子局域网 IPv4 地址的 8080 端口。云端语音密钥和手柄地址的格式见 `/etc/microduck/secrets.env.example` 和 `/etc/microduck/gamepad.conf.example`。首次配置密钥时以 root 和 0600 权限创建 `secrets.env`。
+
+运行 `microduck-asr-model` 可列出六个可选离线识别模型。按需安装一个模型，例如 `sudo microduck-asr-model cpu-zipformer-small`。工具从 sherpa-onnx 上游下载，并在写入 `/usr/share/microduck/models/asr` 前逐项验证 SHA-256。再次运行会先核对已安装文件。整机安装默认携带唤醒与 VAD 模型。
+
+BSP 通过 systemd 配置硬件看门狗，目标超时为 30 秒。持久日志空间限制为 256 MiB，内存日志为 32 MiB。管理员可在 `/etc/systemd/system.conf.d/` 和 `/etc/systemd/journald.conf.d/` 用排序靠后的配置覆盖。
 
 ## 构建输入
 

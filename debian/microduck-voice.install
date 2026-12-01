@@ -1,3 +1,4 @@
 usr/libexec/microduck/fridayd
 usr/bin/fridayctl
 etc/microduck/voice.conf
+etc/microduck/secrets.env.example
