@@ -227,8 +227,17 @@ def prepare(args):
     shutil.copyfile(key, site / "microduck.gpg")
     shutil.copyfile(HERE / "index.html", site / "index.html")
     (site / ".nojekyll").touch()
+    target_snapshot = snapshot(site, site / "testing")
+    if args.deploy_marker:
+        if not re.fullmatch(r"[\w-][\w.-]*", args.deploy_marker):
+            raise ValueError("expected a deployment marker filename")
+        # The fresh mirror only carries signed APT files, so old markers expire.
+        meta = site / "meta"
+        meta.mkdir()
+        (meta / args.deploy_marker).write_text(target_snapshot + "\n")
+    print(f"version={version}")
     print(f"source_snapshot={source_snapshot}")
-    print(f"target_snapshot={snapshot(site, site / 'testing')}")
+    print(f"target_snapshot={target_snapshot}")
 
 
 if __name__ == "__main__":
@@ -249,6 +258,7 @@ if __name__ == "__main__":
     for sub in (reuse, build):
         sub.add_argument("--key", type=Path, default=HERE / "microduck.gpg")
     build.add_argument("--debs", type=Path)
+    build.add_argument("--deploy-marker")
     options = parser.parse_args()
     if options.command == "version":
         print(candidate_version(options.upstream, options.tag))

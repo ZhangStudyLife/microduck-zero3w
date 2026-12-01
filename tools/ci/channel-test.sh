@@ -42,10 +42,11 @@ if ! dpkg --compare-versions "$version" gt "$old"; then
 fi
 snapshot stable > stable.sha256
 (cd "$current" && sha256sum ./*.deb) > tested.sha256
-prepare "$tag-rc.1" "$commit" stable staged --debs "$current" > staged.outputs
+prepare "$tag-rc.1" "$commit" stable staged --debs "$current" --deploy-marker deploy-stage.txt > staged.outputs
 snapshot staged | cmp stable.sha256 -
 grep -Fx "source_snapshot=$(python3 "$repo/channels.py" snapshot "file://$work/stable")" staged.outputs
-grep -Fx "target_snapshot=$(python3 "$repo/channels.py" snapshot "file://$work/staged")" staged.outputs
+python3 "$repo/channels.py" snapshot "file://$work/staged" | cmp - staged/meta/deploy-stage.txt
+grep -Fx "target_snapshot=$(cat staged/meta/deploy-stage.txt)" staged.outputs
 (cd staged/testing && sha256sum --quiet -c ../../tested.sha256)
 snapshot staged/testing > testing.sha256
 # The next RC must reuse vendor bytes even if that version is only in testing.
@@ -70,8 +71,11 @@ apt-cache "${opts[@]}" -o APT::Default-Release=testing policy microduck-zero3w-f
 reject "candidate tag moved" prepare "$tag-rc.1" wrong staged moved --debs "$current"
 reject "formal tag and signed candidate do not match" prepare "$tag" wrong staged mismatch
 prepare "$tag-rc.1" "$commit" staged retry --debs "$current"
+test ! -e retry/meta
 (cd retry/testing && sha256sum --quiet -c ../../testing.sha256)
-prepare "$tag" "$commit" staged promoted
+prepare "$tag" "$commit" staged promoted --deploy-marker deploy-promote.txt
+python3 "$repo/channels.py" snapshot "file://$work/promoted" | cmp - promoted/meta/deploy-promote.txt
+test ! -e promoted/meta/deploy-stage.txt
 (cd promoted && sha256sum --quiet -c ../tested.sha256)
 (cd promoted/testing && sha256sum --quiet -c ../../testing.sha256)
 (cd "$previous" && sha256sum ./*.deb) > rollback.sha256

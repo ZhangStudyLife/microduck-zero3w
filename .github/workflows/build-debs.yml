@@ -6,18 +6,34 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      promote_tag:
+        description: 'Stable tag to promote from main (leave empty for a build)'
+        type: string
+        default: ''
 permissions:
   contents: read
 env:
   APT_URL: https://zhangstudylife.github.io/microduck-zero3w
 concurrency:
-  group: ${{ github.ref_type == 'tag' && 'pages' || format('{0}-{1}', github.workflow, github.ref) }}
-  cancel-in-progress: ${{ github.ref_type != 'tag' }}
-  queue: ${{ github.ref_type == 'tag' && 'max' || 'single' }}
+  group: ${{ (github.ref_type == 'tag' || inputs.promote_tag) && 'pages' || format('{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' && !inputs.promote_tag }}
+  queue: ${{ (github.ref_type == 'tag' || inputs.promote_tag) && 'max' || 'single' }}
 
 jobs:
+  dispatch-promote:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !contains(github.ref_name, '-rc.')
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - run: gh workflow run build-debs.yml --ref main -f promote_tag="$GITHUB_REF_NAME"
+
   lint:
-    if: github.event_name != 'push' || github.ref_type != 'tag' || contains(github.ref_name, '-rc.')
+    if: inputs.promote_tag == '' && (github.event_name != 'push' || github.ref_type != 'tag' || contains(github.ref_name, '-rc.'))
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -30,7 +46,7 @@ jobs:
           git ls-files -z '*.py' daemons/cam/camctl daemons/gamepad/gamepadctl daemons/control/robotctl | xargs -0 -r python3 -m py_compile
 
   packages:
-    if: github.event_name != 'push' || github.ref_type != 'tag' || contains(github.ref_name, '-rc.')
+    if: inputs.promote_tag == '' && (github.event_name != 'push' || github.ref_type != 'tag' || contains(github.ref_name, '-rc.'))
     runs-on: ubuntu-24.04-arm
     container:
       image: debian:bookworm
@@ -190,27 +206,41 @@ jobs:
   prepare-apt:
     needs: [lint, install-test]
     if: >-
-      !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' &&
-      ((needs.lint.result == 'success' && needs.install-test.result == 'success') ||
-       (!contains(github.ref_name, '-rc.') && needs.lint.result == 'skipped' && needs.install-test.result == 'skipped'))
+      !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.promote_tag != '') ||
+      (github.event_name == 'push' && github.ref_type == 'tag' && contains(github.ref_name, '-rc.') &&
+       needs.lint.result == 'success' && needs.install-test.result == 'success'))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     environment: github-pages
     env:
+      RELEASE_TAG: ${{ inputs.promote_tag || github.ref_name }}
       PAGES_ARTIFACT: github-pages-${{ github.run_attempt }}
+      DEPLOY_MARKER: deploy-${{ github.run_id }}-${{ github.run_attempt }}.txt
     outputs:
       pages_artifact: ${{ env.PAGES_ARTIFACT }}
+      deploy_marker: ${{ env.DEPLOY_MARKER }}
+      version: ${{ steps.channels.outputs.version }}
       source_snapshot: ${{ steps.channels.outputs.source_snapshot }}
       target_snapshot: ${{ steps.channels.outputs.target_snapshot }}
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - name: Verify the tag points to a merged commit
-        run: git merge-base --is-ancestor HEAD origin/main
+      - name: Resolve the release tag and verify it belongs to main
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]] &&
+             [[ "$GITHUB_REF" != refs/heads/main || ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "Promotion requires main and a vX.Y.Z tag." >&2
+            exit 1
+          fi
+          commit=$(git rev-parse "refs/tags/$RELEASE_TAG^{commit}")
+          git merge-base --is-ancestor "$commit" origin/main
+          upstream=$(git show "$commit:debian/changelog" | dpkg-parsechangelog -l- -SVersion)
+          printf 'RELEASE_COMMIT=%s\nUPSTREAM=%s\n' "$commit" "$upstream" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
-        if: contains(github.ref_name, '-rc.')
+        if: inputs.promote_tag == ''
         with:
           name: microduck-bookworm-debs
           path: tested
@@ -225,29 +255,29 @@ jobs:
           export GNUPGHOME
           trap 'rm -rf "$GNUPGHOME"' EXIT
           printf '%s\n' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
-          python3 packaging/apt-repo/channels.py prepare "$(dpkg-parsechangelog -SVersion)" "$GITHUB_REF_NAME" \
-            "$(git rev-parse HEAD)" "$APT_URL" site --debs tested >> "$GITHUB_OUTPUT"
+          python3 packaging/apt-repo/channels.py prepare "$UPSTREAM" "$RELEASE_TAG" "$RELEASE_COMMIT" \
+            "$APT_URL" site --debs tested --deploy-marker "$DEPLOY_MARKER" >> "$GITHUB_OUTPUT"
       - name: Archive the promoted candidate in a draft GitHub Release
-        if: "!contains(github.ref_name, '-rc.')"
+        if: inputs.promote_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           rc=$(sed -n 's/^X-MicroDuck-Tag: //p' site/testing/Release)
-          test "$(git rev-parse "refs/tags/$rc^{commit}")" = "$(git rev-parse HEAD)"
+          test "$(git rev-parse "refs/tags/$rc^{commit}")" = "$RELEASE_COMMIT"
           mkdir release
           cp site/testing/*.deb release/
           (cd release && sha256sum *.deb > SHA256SUMS)
-          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --draft --verify-tag --generate-notes
           fi
-          if gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' | grep -Fxq SHA256SUMS; then
-            gh release download "$GITHUB_REF_NAME" --dir archived
+          if gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' | grep -Fxq SHA256SUMS; then
+            gh release download "$RELEASE_TAG" --dir archived
             diff -qr release archived
           else
-            test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
-            gh release upload "$GITHUB_REF_NAME" release/*.deb --clobber
-            gh release upload "$GITHUB_REF_NAME" release/SHA256SUMS
+            test "$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft)" = true
+            gh release upload "$RELEASE_TAG" release/*.deb --clobber
+            gh release upload "$RELEASE_TAG" release/SHA256SUMS
           fi
       - uses: actions/upload-pages-artifact@v3
         with:
@@ -282,9 +312,35 @@ jobs:
         uses: actions/deploy-pages@v4
         with:
           artifact_name: ${{ needs.prepare-apt.outputs.pages_artifact }}
+      - name: Verify the deployed snapshot on public Pages
+        env:
+          MARKER: ${{ needs.prepare-apt.outputs.deploy_marker }}
+          TARGET_SNAPSHOT: ${{ needs.prepare-apt.outputs.target_snapshot }}
+          VERSION: ${{ needs.prepare-apt.outputs.version }}
+          PROMOTE_TAG: ${{ inputs.promote_tag }}
+        run: |
+          set -eu
+          cd "$RUNNER_TEMP"
+          printf '%s\n' "$TARGET_SNAPSHOT" > expected-marker
+          http_200() {
+            local status
+            status=$(curl -fsS --max-time 5 -w '%{http_code}' "$@") && [[ "$status" == 200 ]]
+          }
+          while (( SECONDS < 90 )); do
+            if http_200 -o live-marker "$APT_URL/meta/$MARKER" && cmp -s expected-marker live-marker; then
+              if [[ -z "$PROMOTE_TAG" ]] || http_200 -I -o /dev/null "$APT_URL/microduck-zero3w-full_${VERSION}_arm64.deb"; then
+                echo "Verified $APT_URL/meta/$MARKER ($TARGET_SNAPSHOT)"
+                exit 0
+              fi
+            fi
+            sleep 5
+          done
+          echo "Public Pages did not serve the expected deployment for $MARKER." >&2
+          exit 1
       - name: Publish archived packages
-        if: "!contains(github.ref_name, '-rc.')"
+        if: inputs.promote_tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: gh release edit "$GITHUB_REF_NAME" --draft=false --latest
+          RELEASE_TAG: ${{ inputs.promote_tag }}
+        run: gh release edit "$RELEASE_TAG" --draft=false --latest
