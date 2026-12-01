@@ -1,5 +1,13 @@
 # MicroDuck Zero 3W
 
+在 Radxa Zero 3W 的官方 Debian 12 Bookworm 镜像上运行这一行即可安装整套软件：
+
+```sh
+sudo sh -c 'install -d -m 0755 /etc/apt/keyrings && curl -fsSL https://zhangstudylife.github.io/microduck-zero3w/microduck.gpg -o /etc/apt/keyrings/microduck.gpg && echo "deb [signed-by=/etc/apt/keyrings/microduck.gpg] https://zhangstudylife.github.io/microduck-zero3w/ ./" > /etc/apt/sources.list.d/microduck.list && apt update && apt install -y microduck-zero3w-full'
+```
+
+首次安装完成后执行 `sudo reboot`，让设备树和串口配置生效。后续升级直接运行 `sudo apt update && sudo apt upgrade`。
+
 目标平台为 Radxa Zero 3W、RK3566、Debian 12 Bookworm arm64。应用分为摄像头、IMU、蓝牙手柄、语音和网页调试台五个 systemd 服务。
 
 - [架构、包清单与构建步骤](docs/architecture.md)
@@ -7,12 +15,9 @@
 - [语音运行库打包](packaging/speech-runtime/README.md) · [rsdk CLI 镜像](image/rsdk/README.md)
 - [AIC8800 排查记录](docs/bluetooth-aic8800-notes.md) · [无线启动验收](tools/radio-audit/README.md)
 
-运行 `packaging/apt-repo/build-repo.sh out/debs` 可就地生成 APT 索引，供本地使用或发布到 GitHub Pages。配置方法见[架构说明](docs/architecture.md#apt-包源)。
-
-在已配置 MicroDuck 包源的板上安装整套运行环境。
+重启后可检查五个服务的状态。
 
 ```sh
-sudo apt install microduck-zero3w-full
 systemctl status microduck-{cam,imu,gamepad,voice,view}
 ```
 

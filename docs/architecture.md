@@ -77,18 +77,23 @@ MICRODUCK_BUILD_BSP、CAM、IMU、GAMEPAD、VOICE、VIEW、TOOLS 使用相同的
 
 ## APT 包源
 
-将要发布的 .deb 放在同一目录。在装有 apt-utils 的主机运行 `packaging/apt-repo/build-repo.sh out/debs`，即可在包旁生成 Packages、Packages.gz 和 Release。增删包后重新运行脚本。
+GitHub Pages 提供签名的 Bookworm arm64 软件源。板端将源公钥 `microduck.gpg` 保存到 `/etc/apt/keyrings/microduck.gpg`，在 `/etc/apt/sources.list.d/microduck.list` 写入下面一行。完整安装命令见 [README](../README.md)。
 
-- 本地使用时，若包目录为 /srv/microduck/debs，APT 源条目为 `deb [trusted=yes] file:/srv/microduck/debs ./`。
-- 发布到 GitHub Pages 时，在包目录用发布密钥执行 `gpg --batch --yes --clearsign -o InRelease Release`，将索引、InRelease 和 .deb 一起发布。客户端导入对应公钥到 /etc/apt/keyrings/microduck.gpg，源条目为 `deb [signed-by=/etc/apt/keyrings/microduck.gpg] https://OWNER.github.io/REPO/ ./`。更新索引后重新签名。
+```text
+deb [signed-by=/etc/apt/keyrings/microduck.gpg] https://zhangstudylife.github.io/microduck-zero3w/ ./
+```
 
-配置源后运行 `sudo apt update` 和 `sudo apt install microduck-zero3w-full`。
+发布前，在仓库设置中将 Pages 的 Source 设为 GitHub Actions，并将可非交互签名的 ASCII 格式私钥存入 `APT_GPG_PRIVATE_KEY` Secret。`publish-apt` 从包构建产物生成 `Packages`、`Packages.gz` 和 `Release`（Origin 和 Label 均为 `MicroDuck`）。它在临时 GnuPG 目录中导入私钥，对 `Release` 签名生成 `InRelease` 和 `Release.gpg`，将公钥、索引、签名和软件包一起部署到 Pages。
+
+本地使用时，将 `.deb` 放在同一目录，在装有 `apt-utils` 的主机运行 `packaging/apt-repo/build-repo.sh /srv/microduck/debs`。本机的源条目为 `deb [trusted=yes] file:/srv/microduck/debs ./`。增删包后重新生成索引。
 
 ## 镜像与 CI
 
 - 路线 B 在具备 systemd-nspawn、guestfish、gdisk、parted、xz、dpkg-scanpackages 和网络访问的 Linux arm64 主机上执行 `sudo image/build-from-official-rootfs.sh DEBS_DIR OUTPUT_DIR`。准备容纳 rootfs、未压缩 tar 和磁盘镜像的临时空间。脚本按 base.lock 下载、校验两个实际输入，在独立 rootfs 中安装元包，使用官方分区和 bootloader 配方生成压缩镜像。此路线保留 KDE 软件包，默认进入 multi-user.target。
 - 路线 C 在配置好的 rsdk 开发环境执行 `image/rsdk/build.sh DEBS_DIR OUTPUT_DIR`，按 rsdk.lock 浅检出源码并初始化子模块，从 bookworm cli 生成无桌面镜像。两条路线均使用当前可用的 Debian/Radxa 依赖仓。
-- 两个 GitHub Actions 流程均手动触发。包构建 runner 标签为 Linux、ARM64、microduck-bookworm，通过锁文件获取语音依赖。镜像 runner 使用 microduck-image 标签，路线 C 需预装 rsdk 构建工具。需要相应的非交互 sudo 权限。镜像流程读取指定包构建 run 的 artifact。
+- 推送到 `main`、向 `main` 发起 PR、推送 `v*` 标签或手动运行 `build-debs.yml` 都会构建软件包。`packages` 在 GitHub 托管的 `ubuntu-24.04-arm` 上使用 `debian:bookworm` 容器原生构建。容器校验 Radxa keyring 包的 SHA-256 后启用 `bookworm` 和 `rk3566-bookworm` 两个签名源，分别获取 RKNN 和 MPP 依赖。十个主包和三个按锁文件构建的语音包一并上传为 `microduck-bookworm-debs`。
+- 标签构建使用去掉 `v` 前缀的版本号。若与 `debian/changelog` 不同，工作流在该文件顶部加入一条发布记录，十个主包使用新版本。语音运行库和模型沿用各自的锁定版本。标签构建成功后自动运行 `publish-apt`。手动运行分支构建时，`publish_apt` 默认开启，取消勾选即可只生成包。
+- 镜像工作流 `build-image.yml` 仍由手动触发，使用自托管的 `microduck-image` ARM64 runner，从指定包构建 run 下载同名产物并制镜。该主机需具备相应的非交互 sudo 权限，路线 C 还需预装 rsdk 构建工具。
 - 板端验收顺序为安装元包、重启、核对八个 overlay 与串口、检查五个 unit，再测试手柄输入/振动、IMU 高速流、摄像头推流/保存、语音唤醒和 ASR 切换、网页资源与控制接口。配置密钥和实际识别模型后验证云端及本地识别。
 
 [Radxa rsdk-b1 发行页](https://github.com/radxa-build/radxa-zero3/releases/tag/rsdk-b1) · [rsdk 构建说明](https://radxaos-sdk.github.io/rsdk/cmd/rsdk-build.html)
