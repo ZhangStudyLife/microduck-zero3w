@@ -16,6 +16,7 @@ struct MppEncConfig {
 
 class MppEnc {
 public:
+    static constexpr int timeout_ms = 500;
     MppEnc() = default;
     ~MppEnc() { close(); }
     MppEnc(const MppEnc&) = delete;

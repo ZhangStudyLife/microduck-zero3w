@@ -1,4 +1,5 @@
 #include <microduck/doubao_asr.hpp>
+#include "audio_queue.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -201,7 +202,7 @@ struct DoubaoAsr::Impl {
     std::thread worker;
     std::mutex mutex;
     std::condition_variable changed;
-    std::deque<string> queue;
+    microduck::speech::AudioSendQueue queue;
     std::atomic<bool> stop{false};
     bool active = false, last = false, final = false;
     ~Impl() { if (wake >= 0) ::close(wake); }
@@ -269,9 +270,15 @@ struct DoubaoAsr::Impl {
     bool loop(const Callback& cb) {
         string message; bool fragmented = false;
         while (!stop) {
-            std::deque<string> batch;
-            { std::lock_guard lock(mutex); batch.swap(queue); }
-            for (auto& s : batch) write(std::move(s));
+            size_t count;
+            { std::lock_guard lock(mutex); count = queue.size(); }
+            while (count--) {
+                microduck::speech::AudioSendQueue::Packet next;
+                { std::lock_guard lock(mutex); next = queue.take(); }
+                write(std::move(next.bytes));
+                std::lock_guard lock(mutex);
+                queue.sent(next.frames);
+            }
             if (!SSL_pending(ssl) && !SSL_has_pending(ssl) && !wait(POLLIN,-1)) continue;
             char h[8]; int got = SSL_read(ssl,h,1);
             if (got <= 0) {
@@ -295,8 +302,10 @@ struct DoubaoAsr::Impl {
         return false;
     }
     bool enqueue(const int16_t* pcm, size_t frames, bool end) {
-        if (!active || last || stop || frames > UINT_MAX/2 || (frames && !pcm)) return false;
-        try { queue.push_back(packet(end ? 0x22 : 0x20,pcm,frames*2)); }
+        if (!active || last || stop || (frames && !pcm)) return false;
+        if (!queue.fits(frames)) { errno = ENOBUFS; return false; }
+        if (!frames && !end) return true;
+        try { queue.push(packet(end ? 0x22 : 0x20,pcm,frames*2), frames); }
         catch (const std::exception& e) { std::fprintf(stderr,"[DOUBAO] %s\n",e.what()); return false; }
         last = end; signal(); return true;
     }
@@ -309,7 +318,7 @@ bool DoubaoAsr::open(Callback cb, const char* api_key, const char* resource_id) 
     if (!api_key || !*api_key) { std::fputs("DOUBAO_API_KEY not set\n",stderr); return false; }
     if (!resource_id || std::strpbrk(api_key,"\r\n") || std::strpbrk(resource_id,"\r\n")) return false;
     auto& p = *impl_; p.stop = false;
-    { std::lock_guard lock(p.mutex); p.queue.clear(); p.last = p.final = false; }
+    { std::lock_guard lock(p.mutex); p.queue = {}; p.last = p.final = false; }
     std::promise<bool> opening; auto ready = opening.get_future();
     p.worker = std::thread([&p, cb=std::move(cb), key=string(api_key), resource=string(resource_id), opening=std::move(opening)]() mutable {
         sigset_t mask; sigemptyset(&mask); sigaddset(&mask,SIGPIPE); pthread_sigmask(SIG_BLOCK,&mask,nullptr);

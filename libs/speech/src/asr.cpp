@@ -1,4 +1,5 @@
 #include <microduck/asr.hpp>
+#include "audio_queue.hpp"
 #include "c-api.h"
 #include <cctype>
 #include <charconv>
@@ -205,7 +206,7 @@ struct Cloud {
     int fragmented = 0, wake = eventfd(0,EFD_NONBLOCK|EFD_CLOEXEC), sock = -1;
     std::mutex mutex;
     std::condition_variable changed;
-    std::deque<string> queue;
+    microduck::speech::AudioSendQueue queue;
     Owned<SSL_CTX,SSL_CTX_free> ctx;
     Owned<BIO,BIO_free_all> bio;
     SSL* ssl = nullptr;
@@ -344,9 +345,13 @@ struct Cloud {
                     if (n>0) { input.append(buf,n); complete=frames(); }
                     else require(BIO_should_retry(bio.get()),"TLS connection closed");
                 }
-                string next;
-                { std::lock_guard lock(mutex); if (!queue.empty()) { next=std::move(queue.front()); queue.pop_front(); } }
-                if (!complete && !next.empty()) send(next);
+                microduck::speech::AudioSendQueue::Packet next{};
+                { std::lock_guard lock(mutex); if (!queue.empty()) next = queue.take(); }
+                if (!complete && !next.bytes.empty()) {
+                    send(next.bytes);
+                    std::lock_guard lock(mutex);
+                    queue.sent(next.frames);
+                }
             }
         } catch (const std::exception& e) { if (!stop) std::fprintf(stderr,"ASR: %s\n",e.what()); }
         std::lock_guard lock(mutex); success=complete; done=true; changed.notify_all();
@@ -356,12 +361,15 @@ struct Cloud {
         std::unique_lock lock(mutex);
         require(changed.wait_for(lock,5s,[&]{return started || done;}),"cloud startup timed out"); return started && !done;
     }
-    bool enqueue(string data, bool finish=false) {
+    bool enqueue(string data, size_t frames, bool finish=false) {
         std::lock_guard lock(mutex); if (done || finishing) return false;
-        finishing=finish; queue.push_back(std::move(data)); eventfd_write(wake,1); return true;
+        if (!queue.fits(frames)) { errno = ENOBUFS; return false; }
+        if (!frames && !finish) return true;
+        queue.push(std::move(data), frames);
+        finishing=finish; eventfd_write(wake,1); return true;
     }
     void flush() {
-        enqueue(aliyun ? frame(1,command(true)) : frame(2,packet(0x22,{})),true);
+        enqueue(aliyun ? frame(1,command(true)) : frame(2,packet(0x22,{})),0,true);
         std::unique_lock lock(mutex);
         if (!changed.wait_for(lock,5s,[&]{return done;})) { stop=true; eventfd_write(wake,1); throw std::runtime_error("cloud finish timed out"); }
         require(success,"cloud recognition failed");
@@ -443,12 +451,13 @@ bool Asr::feed(const float* pcm, size_t frames) {
     if (!impl_) return false;
     auto& i=*impl_;
     if (i.cloud) {
+        if (frames > microduck::speech::max_audio_frames) { errno = ENOBUFS; return false; }
         string data(2*frames,'\0');
         for (size_t j=0;j<frames;++j) {
             auto sample=uint16_t(int(std::clamp(pcm[j]*32768.0f,-32768.0f,32767.0f)));
             data[2*j]=char(sample); data[2*j+1]=char(sample>>8);
         }
-        return i.cloud->enqueue(frame(2,i.cloud->aliyun ? std::move(data) : packet(0x20,data)));
+        return i.cloud->enqueue(frame(2,i.cloud->aliyun ? std::move(data) : packet(0x20,data)), frames);
     }
     while (frames) {
         size_t n=std::min<size_t>(frames,i.vad ? i.window.size()-i.used : INT32_MAX);

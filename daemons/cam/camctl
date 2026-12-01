@@ -58,9 +58,9 @@ def snap(path):
             if flags & (socket.MSG_TRUNC | socket.MSG_CTRUNC) or len(fds) != 1 or len(data) != INIT.size:
                 raise ValueError('未收到完整的流握手，请查看 camctl status')
             magic, version, slots, stride = INIT.unpack(data)
-            if (magic, version, slots, stride) != (0x4D43414D, 1, 8, 512 * 1024):
+            if (magic, version, slots, stride) != (0x4D43414D, 2, 8, 512 * 1024):
                 raise ValueError('不支持的流协议')
-            ring = mmap.mmap(fds[0], slots * stride, access=mmap.ACCESS_READ)
+            ring = mmap.mmap(fds[0], slots * (stride + 8), access=mmap.ACCESS_READ)
         finally:
             for fd in fds:
                 os.close(fd)
@@ -76,10 +76,13 @@ def snap(path):
                     continue
                 if slot >= slots or offset != slot * stride or not 0 < size <= stride:
                     raise ValueError('帧超出共享缓冲区')
+                stamp = slots * stride + 8 * slot
+                if not seq or struct.unpack_from('<Q', ring, stamp)[0] != seq:
+                    continue
                 payload = ring[offset:offset + size]
-                # 服务单线程响应 status，此时能确认复制期间该槽是否已被覆盖。
+                # status 与生产者串行，在复制后同步，再核对可能中途失败的写入。
                 latest = control('status')['status']['frame_seq']
-                if 0 <= latest - seq < slots:
+                if 0 <= latest - seq < slots and struct.unpack_from('<Q', ring, stamp)[0] == seq:
                     Path(path).write_bytes(payload)
                     return
                 control('keyframe')

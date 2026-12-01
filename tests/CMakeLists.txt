@@ -1,0 +1,8 @@
+add_executable(microduck-regression regression.cpp)
+target_link_libraries(microduck-regression PRIVATE microduck_s288 microduck_imu microduck_ipc Threads::Threads util)
+target_include_directories(microduck-regression PRIVATE ${PROJECT_SOURCE_DIR}/libs/speech/src)
+target_compile_options(microduck-regression PRIVATE -UNDEBUG)
+foreach(scenario camera-ring asr-queues imu-serial s288-serial)
+    add_test(NAME ${scenario} COMMAND microduck-regression ${scenario})
+    set_tests_properties(${scenario} PROPERTIES TIMEOUT 15)
+endforeach()

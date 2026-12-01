@@ -1,4 +1,5 @@
 add_executable(fridayd src/fridayd.cpp src/ipc.cpp src/kws.cpp)
+target_include_directories(fridayd PRIVATE ${PROJECT_SOURCE_DIR}/libs/speech/src)
 target_link_libraries(fridayd PRIVATE microduck_ipc microduck_audio microduck_doubao_asr microduck_asr speech_runtime Threads::Threads)
 install(TARGETS fridayd DESTINATION ${daemon_dir})
 install(FILES voice.conf DESTINATION ${config_dir})

@@ -48,6 +48,8 @@ fridayctl stop      # 立即挂断当前识别回 IDLE 省钱待机
 fridayctl quit      # 优雅退出 fridayd
 ```
 
+状态中的 primary_dropped_frames 和 secondary_dropped_frames 分别累计两路本地 ASR 因积压丢弃的 16 kHz 采样数。每路云端最多保留 15 秒尚未发完的音频，超限时终止该路会话。对比引擎中断时主识别继续。
+
 ---
 
 ## 4. 自定义修改唤醒词（零训练）

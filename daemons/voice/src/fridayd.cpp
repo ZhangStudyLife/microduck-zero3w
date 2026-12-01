@@ -1,5 +1,6 @@
 #include <microduck/ipc/paths.hpp>
 #include "audio_fe.hpp"
+#include "audio_queue.hpp"
 #include "ipc.hpp"
 #include "kws.hpp"
 #include <microduck/mic.hpp>
@@ -716,7 +717,7 @@ class AsrSlot {
 public:
     using Callback = std::function<void(const UnifiedResult&)>;
 
-    AsrSlot() : worker_([this] { worker_loop(); }) {}
+    AsrSlot() { worker_ = std::thread([this] { worker_loop(); }); }
     ~AsrSlot() {
         abort_session();
         {
@@ -731,6 +732,11 @@ public:
     }
     AsrSlot(const AsrSlot&) = delete;
     AsrSlot& operator=(const AsrSlot&) = delete;
+
+    uint64_t dropped_frames() const {
+        std::lock_guard lock(mu_);
+        return dropped_frames_;
+    }
 
     bool matches_target(const string& backend, int threads) const {
         std::lock_guard lock(mu_);
@@ -934,13 +940,7 @@ public:
             cloud = session_is_cloud_;
             if (!cloud) {
                 if (!local_session_active_) return false;
-                constexpr size_t MAX_Q = 16000 * 15;
-                if (pcm_q_.size() + frames > MAX_Q) {
-                    size_t drop = (pcm_q_.size() + frames) - MAX_Q;
-                    if (drop >= pcm_q_.size()) pcm_q_.clear();
-                    else pcm_q_.erase(pcm_q_.begin(), pcm_q_.begin() + static_cast<std::ptrdiff_t>(drop));
-                }
-                for (size_t i = 0; i < frames; ++i) pcm_q_.push_back(pcm16k[i] / 32768.0f);
+                dropped_frames_ += microduck::speech::append_local_audio(pcm_q_, pcm16k, frames);
                 cv_.notify_one();
                 return true;
             }
@@ -1209,6 +1209,7 @@ private:
     bool local_finish_req_ = false;
     uint64_t local_finish_done_gen_ = 0;
     std::deque<float> pcm_q_;
+    uint64_t dropped_frames_ = 0;
     Callback cb_;
     int definite_count_ = 0;
     string cumulative_;
@@ -1451,6 +1452,8 @@ int live(Options& o, KwsEngine& kws) {
                ",\"kws_load\":" + load_info_json(ki) +
                ",\"primary_load\":" + load_info_json(pi) +
                ",\"secondary_load\":" + load_info_json(si) +
+               ",\"primary_dropped_frames\":" + std::to_string(primary_asr.dropped_frames()) +
+               ",\"secondary_dropped_frames\":" + std::to_string(secondary_asr.dropped_frames()) +
                ",\"engine\":" + quote(o.kws.engine) +
                ",\"wakes\":" + std::to_string(wakes) +
                ",\"rejects\":" + std::to_string(rejects) +
@@ -1542,7 +1545,11 @@ int live(Options& o, KwsEngine& kws) {
             size_t n = ring.read_from(cursor, packet.data(), std::min<uint64_t>(packet.size(), end - cursor));
             if (!n) break;
             if (!primary_asr.feed(packet.data(), n)) return false;
-            if (has_secondary) secondary_asr.feed(packet.data(), n);
+            if (has_secondary && !secondary_asr.feed(packet.data(), n)) {
+                log_ev("warn", "ASR", "对比引擎停止接收音频: " + secondary_tr.backend);
+                secondary_asr.abort_session();
+                has_secondary = false;
+            }
         }
         return true;
     };

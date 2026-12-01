@@ -8,14 +8,16 @@ if [ "$1" = configure ]; then
     done
     if getent passwd radxa >/dev/null; then usermod -aG microduck radxa; fi
 
-    while IFS= read -r overlay; do
-        path="/boot/dtbo/$overlay.dtbo"
-        if [ ! -e "$path" ]; then mv "$path.disabled" "$path"; fi
-    done < /usr/share/microduck/bsp/overlays.enabled
-    console=$(cat /usr/share/microduck/bsp/cmdline.fragment)
-    sed -i "s/ttyFIQ0,1500000n8/${console#console=}/g" /etc/kernel/cmdline
-    systemctl --root=/ enable aic8800-bt-nosniff.service
-    systemctl --root=/ set-default multi-user.target
+    if [ -z "${2:-}" ]; then
+        while IFS= read -r overlay; do
+            path="/boot/dtbo/$overlay.dtbo"
+            if [ ! -e "$path" ]; then mv "$path.disabled" "$path"; fi
+        done < /usr/share/microduck/bsp/overlays.enabled
+        console=$(cat /usr/share/microduck/bsp/cmdline.fragment)
+        sed -i "s/ttyFIQ0,1500000n8/${console#console=}/g" /etc/kernel/cmdline
+        systemctl --root=/ enable aic8800-bt-nosniff.service
+        systemctl --root=/ set-default multi-user.target
+    fi
     u-boot-update
 fi
 

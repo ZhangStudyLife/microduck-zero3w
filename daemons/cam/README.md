@@ -29,6 +29,6 @@ camctl save
 
 - `control.sock` 为 Unix DGRAM。客户端先绑定本地地址，发送 `status`、`set key=value ...`、`keyframe` 或 `save`。JSON 回复含 `ok`，查询和设置成功时带 `status`，失败时带 `error`。
 - `state.sock` 为 Unix SEQPACKET。连接时收到一条 JSON，之后每 500 ms 及状态变化时推送。`actual_fps` 和 `actual_kbps` 统计最近一秒已发布的帧。`dropped` 计入损坏或编码失败的帧，按目标 fps 主动跳过的帧不计入。`age_ms` 从最近一帧发布时算起，无帧为 -1。
-- `stream.sock` 为 Unix SEQPACKET。先用 `recvmsg` 接收 16 字节的 `CamStreamInit` 和一个 `SCM_RIGHTS` memfd，将其只读映射为 8 × 512 KiB。随后每条消息是 40 字节的 `CamFrameDesc`，布局见 `cam_ipc.hpp`，板端为小端序。
-- 用 `offset` 从映射起点读取 `size` 字节。`pts_ns` 取自 V4L2 时间戳，`seq` 跨配置递增，`generation` 在每次有效设置时递增。应及时复制数据，后续第八个包复用同一槽。`camctl snap` 复制后查询最新序号，确认该槽仍有效。
+- 流协议 v2 通过 Unix SEQPACKET 先发送 16 字节的 CamStreamInit 和一个 SCM_RIGHTS memfd，再发送 40 字节的 CamFrameDesc。布局见 cam_ipc.hpp。cam、camctl 与 view 需一起升级。
+- memfd 前 8 × 512 KiB 保存编码帧，尾部 8 个小端 uint64_t 分别保存各槽的发布序号。写入期间槽序号为 0。读端按描述复制到私有缓冲，并在复制前后核对发布序号，过期帧直接丢弃。H.264/H.265 遇到序号缺口后从关键帧恢复。MPP 输入、输出各等待最多 500 ms，超时会关闭本次采集，下次订阅时重新打开。
 - H.264 和 H.265 通过 `CAM_FRAME_KEYFRAME` 标出带参数集的 IDR，所有 H.265 帧都带 `CAM_FRAME_H265`，JPEG 带 `CAM_FRAME_MJPEG`。热切换后按描述里的尺寸、标志和配置代数处理新帧。大于单槽的包整帧丢弃。
