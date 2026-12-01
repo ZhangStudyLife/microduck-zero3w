@@ -20,17 +20,14 @@ gpg --batch --passphrase '' --quick-generate-key 'MicroDuck install test' ed2551
     apt-ftparchive release . > Release && gpg --batch --clearsign -o InRelease Release)
 tar --numeric-owner --xattrs --xattrs-include='*' --acls -xJpf "$rootfs" -C "$work/root"
 gpg --batch --export > "$work/root/usr/share/keyrings/microduck-test.gpg"
-echo 'deb [signed-by=/usr/share/keyrings/microduck-test.gpg] http://127.0.0.1:18763 ./' > "$work/root/etc/apt/sources.list.d/microduck-test.list"
+echo 'deb [signed-by=/usr/share/keyrings/microduck-test.gpg] copy:/mnt/microduck-debs ./' > "$work/root/etc/apt/sources.list.d/microduck-test.list"
 install -m 0644 tools/ci/daemon-test.py "$work/root/var/tmp/microduck-daemon-test.py"
 systemd-nspawn -q --console=pipe --register=no -D "$work/root" --bind="$work/repo:/mnt/microduck-debs" \
     --setenv=DEBIAN_FRONTEND=noninteractive /bin/bash -se -- "$new" "$old" <<'TEST'
 set -euo pipefail
 new=$1 old=$2
 export LC_ALL=C
-python3 -m http.server 18763 --bind 127.0.0.1 --directory /mnt/microduck-debs >/tmp/repo.log 2>&1 &
-server=$!
-trap 'kill "$server"' EXIT
-apt-get -o Acquire::Retries=2 update --error-on=any
+apt-get update --error-on=any
 apt-get install -y --no-install-recommends "microduck-zero3w-full=$new" "libmicroduck-dev=$new" microduck-speech-runtime-dev
 test "$(systemctl --root=/ get-default)" = multi-user.target
 overlay=/boot/dtbo/rk3568-uart3-m0.dtbo
