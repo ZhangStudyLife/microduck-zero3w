@@ -1,5 +1,7 @@
 #include <microduck/doubao_asr.hpp>
 #include "audio_queue.hpp"
+#include "base64.hpp"
+#include "json_strings.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -60,11 +62,7 @@ string gzip(const void* data, size_t n, bool unpack = false) {
     return out;
 }
 void random_bytes(unsigned char* p, int n) { require(RAND_bytes(p, n) == 1, "RAND_bytes"); }
-string base64(const unsigned char* p, int n) {
-    unsigned char buf[32];
-    int len = EVP_EncodeBlock(buf, p, n);
-    return string(reinterpret_cast<char*>(buf), len);
-}
+using microduck::speech::base64;
 string uuid() {
     unsigned char b[16]; random_bytes(b, 16);
     b[6] = (b[6] & 15) | 64; b[8] = (b[8] & 63) | 128;
@@ -93,37 +91,10 @@ string packet(unsigned type, const void* data, size_t n) {
     append_be(s, body.size(), 4);
     return frame(2, s + body);
 }
-string quoted(const string& s, size_t& i) {
-    string out;
-    auto hex4 = [&] {
-        unsigned v = 0;
-        for (int k = 0; k < 4; ++k) {
-            char c = s.at(i++);
-            unsigned d = c >= '0' && c <= '9' ? c-'0' : unsigned((c | 32)-'a') + 10;
-            require(d < 16, "invalid unicode"); v = v * 16 + d;
-        }
-        return v;
-    };
-    for (++i; s.at(i) != '"';) {
-        char c = s[i++];
-        if (c != '\\') { out += c; continue; }
-        c = s.at(i++);
-        if (c != 'u') {
-            const char* esc = "\"\\/bfnrt";
-            const char* p = std::strchr(esc, c);
-            require(p && c, "invalid escape"); out += "\"\\/\b\f\n\r\t"[p-esc]; continue;
-        }
-        unsigned v = hex4();
-        if (v >= 0xd800 && v <= 0xdbff) {
-            require(s.compare(i, 2, "\\u") == 0, "invalid surrogate"); i += 2;
-            unsigned lo = hex4(); require(lo >= 0xdc00 && lo <= 0xdfff, "invalid surrogate");
-            v = 0x10000 + ((v-0xd800) << 10) + lo-0xdc00;
-        }
-        int bits = v < 128 ? 0 : v < 2048 ? 6 : v < 65536 ? 12 : 18;
-        out += static_cast<char>((bits == 0 ? 0 : bits == 6 ? 192 : bits == 12 ? 224 : 240) | (v >> bits));
-        while (bits) { bits -= 6; out += static_cast<char>(128 | ((v >> bits) & 63)); }
-    }
-    ++i; return out;
+string quoted(const string& s, size_t& pos) {
+    string value;
+    require(microduck::speech::read_quoted(s, pos, value), "invalid JSON string");
+    return value;
 }
 DoubaoResult result(const string& s, bool final) {
     DoubaoResult r;
@@ -177,7 +148,7 @@ DoubaoResult result(const string& s, bool final) {
 }
 bool response(const string& b, const DoubaoAsr::Callback& cb) {
     require(b.size() >= 4, "short response");
-    size_t pos = (b[0] & 15) * 4;
+    size_t pos = size_t(b[0] & 15) * 4;
     require(pos >= 4 && pos <= b.size(), "invalid header");
     auto word = [&] { require(b.size()-pos >= 4, "short field"); pos += 4; return number(b.data()+pos-4, 4); };
     unsigned type = static_cast<unsigned char>(b[1]) >> 4, flags = b[1] & 15;
@@ -473,7 +444,7 @@ int live(float gain) {
     std::printf("[DOUBAO] ready: rate=16000 gain=%gx (Ctrl+C to stop)\n",gain); std::fflush(stdout);
     float in[4800]; int16_t pcm[1600];
     while (!stopping && mic.read(in,4800)) {
-        for (int i=0; i<1600; ++i) {
+        for (size_t i=0; i<1600; ++i) {
             float v = (in[3*i]+in[3*i+1]+in[3*i+2])*(gain/3.0f);
             pcm[i] = static_cast<int16_t>(std::clamp(v,-1.0f,1.0f)*32767.0f);
         }

@@ -1,7 +1,12 @@
 #include <microduck/at32_imu.hpp>
+#include <microduck/mic.hpp>
+#include <sys/stat.h>
 #include <microduck/ipc/cam_ipc.hpp>
 #include <microduck/s288.hpp>
 #include "audio_queue.hpp"
+#include "spi_exchange.hpp"
+#include <limits>
+#include <sys/socket.h>
 #include <algorithm>
 #include <array>
 #include <cassert>
@@ -60,6 +65,21 @@ static void camera_ring() {
     munmap(ring, CAM_RING_BYTES);
 }
 
+static void mic_shm_mode() {
+    const auto card = "ctest-" + std::to_string(getpid());
+    const auto path = "/dev/shm/microduck_mic_" + card;
+    Microphone mic;
+    const auto mask = umask(0077);
+    assert(!mic.open(card.c_str())); // No ALSA device. The ring is created before PCM lookup.
+    umask(mask);
+    struct stat info{};
+    assert(stat(path.c_str(), &info) == 0 && (info.st_mode & 0777) == 0666);
+    assert(chmod(path.c_str(), 0660) == 0);
+    assert(!mic.open(card.c_str()));
+    assert(stat(path.c_str(), &info) == 0 && (info.st_mode & 0777) == 0660);
+    assert(unlink(path.c_str()) == 0);
+}
+
 static void asr_queues() {
     using namespace microduck::speech;
     AudioSendQueue send;
@@ -107,13 +127,44 @@ static void imu_serial() {
     assert((state.euler_deg == std::array<float, 3>{1.5f, -2.0f, 3.0f}));
 }
 
+static constexpr uint8_t command[20]{0xfe,0xee,0x92,0,0,1,0,0,0,0,0,0,0,0,0,0,0xda,0x77,0x86,0xb1};
+static constexpr std::array<uint8_t, 26> feedback{0xfc,0xee,0x92,0xfb,32,24,0,0xff,0,0,0,0,0,0,
+    5,0,0,0,0,8,0,0,0x89,0x1f,0x7f,0x94};
+
+static void s288_spi() {
+    int tx[2], rx[2];
+    assert(pipe(tx) == 0 && socketpair(AF_UNIX, SOCK_SEQPACKET, 0, rx) == 0);
+    std::thread peer([&] {
+        uint8_t bits[30];
+        assert(read(tx[0], bits, sizeof bits) == sizeof bits);
+        assert(std::all_of(bits, bits + 4, [](uint8_t b) { return b == 0xff; }) && bits[29] == 0xff);
+        auto bit = [&](int n) { return (bits[4 + n/8] >> (7 - n%8)) & 1; };
+        for (int i = 0; i < 20; ++i) {
+            assert(bit(i*10) == 0 && bit(i*10 + 9) == 1);
+            for (int b = 0; b < 8; ++b) assert(bit(i*10 + b + 1) == ((command[i] >> b) & 1));
+        }
+        // A stale valid reply precedes our echo. Only the split reply following it counts.
+        std::array<uint8_t, 128> window{};
+        std::copy(feedback.begin(), feedback.end(), window.begin());
+        std::copy(std::begin(command), std::end(command), window.begin()+30);
+        std::copy_n(feedback.begin(), 10, window.end()-10);
+        assert(write(rx[0], window.data(), window.size()) == sizeof window);
+        assert(write(rx[0], feedback.data()+10, 16) == 16);
+    });
+    uint8_t reply[26];
+    assert(s288::exchange_spi(tx[1], rx[1], command, reply, 2, std::chrono::steady_clock::now()+1s));
+    peer.join();
+    assert(std::equal(feedback.begin(), feedback.end(), reply));
+    uint8_t leftover;
+    assert(recv(rx[1], &leftover, 1, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+    for (int fd : {tx[0], tx[1], rx[0], rx[1]}) close(fd);
+}
+
 static void s288_serial() {
     Pty pty;
     S288Bus bus;
     assert(bus.open(pty.path, nullptr));
-    const std::array<uint8_t, 20> command{0xfe,0xee,0x92,0,0,1,0,0,0,0,0,0,0,0,0,0,0xda,0x77,0x86,0xb1};
-    std::array<uint8_t, 26> response{0xfc,0xee,0x92,0xfb,32,24,0,0xff,0,0,0,0,0,0,
-        5,0,0,0,0,8,0,0,0x89,0x1f,0x7f,0x94};
+    auto response = feedback;
     std::thread peer([&] {
         for (int attempt = 0; attempt < 2; ++attempt) {
             std::array<uint8_t, 20> request{};
@@ -122,7 +173,7 @@ static void s288_serial() {
                 assert(count > 0);
                 n += count;
             }
-            assert(request == command);
+            assert(std::equal(request.begin(), request.end(), command));
             if (attempt) response.back() ^= 1;
             assert(write(pty.master, response.data(), response.size()) == sizeof(response));
         }
@@ -132,6 +183,18 @@ static void s288_serial() {
     assert(state.id == 2 && state.timeout == 1 && state.case_temp == -5 &&
            state.voltage == 12 && state.output_degrees == 90 && state.error == 5);
     state.id = 12;
+    for (auto member : {&S288Command::torque, &S288Command::speed, &S288Command::position,
+                        &S288Command::kp, &S288Command::kd}) {
+        for (double bad : {std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity(),
+                           -std::numeric_limits<double>::infinity(), 1.0e12, -1.0e12}) {
+            S288Command invalid{};
+            invalid.*member = bad;
+            assert(!bus.exchange(2, invalid, true, state, 1s) && errno == EINVAL && state.id == 12);
+        }
+    }
+    assert(!bus.exchange(15, {}, true, state, 1s) && errno == EINVAL);
+    assert(!bus.exchange(2, {2}, true, state, 1s) && errno == EINVAL);
+    assert(!bus.exchange(2, {}, true, state, 0us) && errno == EINVAL);
     assert(!bus.exchange(2, {1, 0.001}, true, state, 1s) && errno == EPROTO && state.id == 12);
     peer.join();
 }
@@ -140,8 +203,10 @@ int main(int argc, char** argv) {
     assert(argc == 2);
     std::string_view scenario = argv[1];
     if (scenario == "camera-ring") camera_ring();
+    else if (scenario == "mic-shm-mode") mic_shm_mode();
     else if (scenario == "asr-queues") asr_queues();
     else if (scenario == "imu-serial") imu_serial();
+    else if (scenario == "s288-spi") s288_spi();
     else if (scenario == "s288-serial") s288_serial();
     else return 2;
 }

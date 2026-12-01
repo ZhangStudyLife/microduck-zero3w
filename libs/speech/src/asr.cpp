@@ -1,5 +1,7 @@
 #include <microduck/asr.hpp>
 #include "audio_queue.hpp"
+#include "base64.hpp"
+#include "json_strings.hpp"
 #include "c-api.h"
 #include <cctype>
 #include <charconv>
@@ -45,74 +47,9 @@ string env(const char* name, const char* fallback = "") {
 }
 void require(bool ok, const string& message) { if (!ok) throw std::runtime_error(message); }
 
-string json_escape(const string& s) {
-    constexpr char hex[] = "0123456789abcdef";
-    string out;
-    for (unsigned char c : s) {
-        if (c < 32) { out += "\\u00"; out += hex[c >> 4]; out += hex[c & 15]; }
-        else { if (c == '"' || c == '\\') out += '\\'; out += char(c); }
-    }
-    return out;
-}
-
-// Prefer the aggregate result text over text nested in individual utterances.
-size_t json_value(const string& json, const string& key, bool boolean) {
-    size_t best = string::npos, best_depth = string::npos, depth = 0;
-    for (size_t i = 0; i < json.size(); ++i) {
-        char c = json[i];
-        if (c == '{' || c == '[') ++depth;
-        if ((c == '}' || c == ']') && depth) --depth;
-        if (c != '"') continue;
-        size_t begin = ++i;
-        while (i < json.size() && json[i] != '"') {
-            if (json[i] == '\\') ++i;
-            ++i;
-        }
-        if (i >= json.size()) break;
-        if (json.compare(begin, i - begin, key) != 0) continue;
-        size_t p = json.find_first_not_of(" \r\n\t", i + 1);
-        if (p == string::npos || json[p] != ':') continue;
-        p = json.find_first_not_of(" \r\n\t", p + 1);
-        if (p == string::npos) continue;
-        if (boolean && json.compare(p, 4, "true") == 0) return p;
-        if (!boolean && json[p] == '"' && depth < best_depth) { best = p; best_depth = depth; }
-    }
-    return best;
-}
-
-bool json_bool(const string& json, const string& key) {
-    return json_value(json, key, true) != string::npos;
-}
-string json_str(const string& json, const string& key) {
-    size_t p = json_value(json, key, false);
-    if (p == string::npos) return {};
-    string out;
-    while (++p < json.size()) {
-        char c = json[p];
-        if (c == '"') return out;
-        if (c != '\\') { out += c; continue; }
-        if (++p == json.size()) break;
-        c = json[p];
-        if (c != 'u') {
-            constexpr char escapes[] = "\"\\/nrtbf";
-            const char* match = std::strchr(escapes, c);
-            if (!match || !c) return {};
-            out += "\"\\/\n\r\t\b\f"[match - escapes];
-            continue;
-        }
-        if (json.size() - p <= 4) return {};
-        unsigned cp = 0;
-        const char* end = json.data() + p + 5;
-        auto r = std::from_chars(end - 4, end, cp, 16);
-        if (r.ec != std::errc{} || r.ptr != end) return {};
-        p += 4;
-        if (cp >= 0xd800 && cp <= 0xdfff) cp = 0xfffd;
-        if (cp >= 0x800) { out += char(0xe0 | (cp >> 12)); out += char(0x80 | ((cp >> 6) & 63)); }
-        else if (cp >= 0x80) out += char(0xc0 | (cp >> 6));
-        out += cp < 0x80 ? char(cp) : char(0x80 | (cp & 63));
-    }
-    return {};
-}
+using microduck::speech::json_escape;
+using microduck::speech::json_str;
+using microduck::speech::json_bool;
 
 struct Models {
     string encoder, predictor, decoder, joiner, tokens, model, silero;
@@ -160,9 +97,7 @@ string uuid() {
     return id;
 }
 string base64(const string& data) {
-    string out(4*((data.size()+2)/3)+1, '\0');
-    out.resize(EVP_EncodeBlock(reinterpret_cast<unsigned char*>(out.data()),
-                               reinterpret_cast<const unsigned char*>(data.data()), data.size())); return out;
+    return microduck::speech::base64(reinterpret_cast<const unsigned char*>(data.data()), data.size());
 }
 string be(uint64_t n, int bytes) {
     string out(bytes, '\0'); while (bytes) { out[--bytes] = char(n); n >>= 8; } return out;
@@ -183,7 +118,7 @@ string gzip(const string& input, bool encode) {
         rc = encode ? deflate(&z,Z_FINISH) : inflate(&z,Z_NO_FLUSH);
         require(rc == Z_OK || rc == Z_STREAM_END, "invalid gzip payload");
         out.append(reinterpret_cast<char*>(buf), sizeof(buf)-z.avail_out);
-        require(out.size() <= 16*1024*1024, "gzip payload too large");
+        require(out.size() <= 16UL*1024*1024, "gzip payload too large");
     } while (rc != Z_STREAM_END);
     return out;
 }
@@ -309,14 +244,14 @@ struct Cloud {
             require(!(input[0]&112) && !(input[1]&128),"invalid server frame");
             if (input.size()<h) break;
             if (h>2) n=number(input,2,h-2);
-            require(n<=16*1024*1024 && (op<8 || (fin && n<=125)),"invalid WebSocket length");
+            require(n<=16UL*1024*1024 && (op<8 || (fin && n<=125)),"invalid WebSocket length");
             if (input.size()<h+n) break;
             string body=input.substr(h,n); input.erase(0,h+n);
             if (op==8) { send(frame(8,body)); std::lock_guard lock(mutex); require(!aliyun && finishing,"server closed session"); return true; }
             if (op==9) { send(frame(10,body)); continue; }
             if (op==10) continue;
             require(fragmented ? op==0 : op==(aliyun?1:2),"unexpected WebSocket opcode");
-            message+=body; require(message.size()<=16*1024*1024,"WebSocket message too large");
+            message+=body; require(message.size()<=16UL*1024*1024,"WebSocket message too large");
             if (!fin) { if (op) fragmented=op; continue; }
             fragmented=0; if (receive(message)) return true; message.clear();
         }

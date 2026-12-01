@@ -2,17 +2,9 @@
 
 #include <array>
 #include <cstddef>
-#include <cstdint>
+#include "settings.hpp"
 #include <rockchip/rk_mpi.h>
 #include <rockchip/mpp_buffer.h>
-
-enum class CamCodec : uint8_t { H264, H265, Mjpeg };
-
-struct MppEncConfig {
-    uint32_t width, height, hor_stride, ver_stride, fps, bitrate_kbps, quality, gop;
-    CamCodec codec;
-    bool hflip, vflip;
-};
 
 class MppEnc {
 public:

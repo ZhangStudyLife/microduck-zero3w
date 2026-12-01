@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include <algorithm>
@@ -25,8 +26,11 @@ struct MicShm {
 static MicShm* open_shm(const char* card) {
     auto path = std::string("/dev/shm/microduck_mic_") + card;
     int fd = ::open(path.c_str(), O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC, 0666);
-    if (fd < 0 && errno == EEXIST)
+    if (fd >= 0) {
+        if (fchmod(fd, 0666) < 0) { ::close(fd); return nullptr; }
+    } else if (errno == EEXIST) {
         fd = ::open(path.c_str(), O_RDWR | O_CLOEXEC);
+    }
     if (fd < 0) return nullptr;
     void* map = MAP_FAILED;
     if (ftruncate(fd, sizeof(MicShm)) == 0)

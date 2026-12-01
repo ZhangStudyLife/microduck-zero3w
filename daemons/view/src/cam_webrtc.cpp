@@ -86,7 +86,7 @@ Format negotiate(std::string_view sdp, bool hevc) {
     return selected;
 }
 bool binding(uint8_t* buf, int n, const std::string& pwd, sockaddr_in from, int fd) {
-    if (n < 20 || word(buf) != 1 || word(buf+2) != n-20 || memcmp(buf+4, "\x21\x12\xa4\x42", 4)) return false;
+    if (n < 20 || word(buf) != 1 || word(buf+2) != n-20 || memcmp(buf+4, "\x21\x12\xa4\x42", 4) != 0) return false;
     for (int i = 20; i+4 <= n;) {
         int len = word(buf+i+2);
         if (i+4+len > n) break;
@@ -178,7 +178,7 @@ struct CamWebRtc::Peer {
             if (!dtls_done && SSL_is_init_finished(ssl)) {
                 uint8_t km[60];
                 auto fp = fingerprint(SSL_get0_peer_certificate(ssl));
-                if (fp.empty() || strcasecmp(fp.c_str(), expected_fp.c_str()) ||
+                if (fp.empty() || strcasecmp(fp.c_str(), expected_fp.c_str()) != 0 ||
                     !SSL_get_selected_srtp_profile(ssl) ||
                     !SSL_export_keying_material(ssl, km, 60, "EXTRACTOR-dtls_srtp", 19, nullptr, 0, 0) ||
                     !make_srtp(out, true, km) || !make_srtp(in, false, km)) return false;

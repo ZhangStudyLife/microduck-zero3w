@@ -1,4 +1,5 @@
 #include <microduck/ipc/paths.hpp>
+#include <microduck/ipc/unix_address.hpp>
 #include "cam_stream.hpp"
 #include "cam_webrtc.hpp"
 #include <event2/buffer.h>
@@ -41,6 +42,8 @@ constexpr timeval control_timeout{2, 500000};
 } // namespace
 
 int local_socket(int type, const char* path) {
+    sockaddr_un address{};
+    if (!unix_address(address, path)) return -1;
     const int fd = socket(AF_UNIX, type | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
     if (fd < 0) return -1;
     const sockaddr_un local{AF_UNIX, {}};
@@ -49,9 +52,6 @@ int local_socket(int type, const char* path) {
         close(fd);
         return -1;
     }
-    sockaddr_un address{};
-    address.sun_family = AF_UNIX;
-    std::strcpy(address.sun_path, path);
     if (connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) < 0) {
         close(fd);
         return -1;

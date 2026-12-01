@@ -1,10 +1,10 @@
 #include "cam.hpp"
 #include <microduck/ipc/cam_ipc.hpp>
+#include <microduck/ipc/unix_address.hpp>
 #include "mpp_enc.hpp"
 
 #include <algorithm>
 #include <cerrno>
-#include <charconv>
 #include <chrono>
 #include <csignal>
 #include <cstdio>
@@ -38,11 +38,10 @@ void check(bool success, const char* op) {
 }
 
 int endpoint(int type, const char* path) {
+    sockaddr_un addr{};
+    check(unix_address(addr, path), path);
     int fd = socket(AF_UNIX, type | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     check(fd >= 0, path);
-    sockaddr_un addr{};
-    addr.sun_family = AF_UNIX;
-    std::strcpy(addr.sun_path, path);
     unlink(path);
     check(bind(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0, path);
     if (type == SOCK_SEQPACKET) check(listen(fd, 16) == 0, path);
@@ -79,36 +78,6 @@ const char* codec_name(CamCodec codec) {
     return codec == CamCodec::H265 ? "h265" : "mjpeg";
 }
 
-bool setting(MppEncConfig& c, const std::string& item) {
-    auto pos = item.find('=');
-    if (pos == std::string::npos) return false;
-    auto key = item.substr(0, pos), val = item.substr(pos + 1);
-    if (key == "codec") {
-        if (val == "h264") c.codec = CamCodec::H264;
-        else if (val == "h265") c.codec = CamCodec::H265;
-        else if (val == "mjpeg") c.codec = CamCodec::Mjpeg;
-        else return false;
-        return true;
-    }
-    if (key == "hflip" || key == "vflip") {
-        if (val != "0" && val != "1") return false;
-        (key == "hflip" ? c.hflip : c.vflip) = val == "1";
-        return true;
-    }
-    uint32_t n{};
-    auto end = val.data() + val.size();
-    auto result = std::from_chars(val.data(), end, n);
-    if (result.ec != std::errc{} || result.ptr != end) return false;
-    if (key == "width" && n >= 64 && n <= 1920 && n % 8 == 0) c.width = n;
-    else if (key == "height" && n >= 64 && n <= 1080 && n % 8 == 0) c.height = n;
-    else if (key == "fps" && n >= 1 && n <= 30) c.fps = n;
-    else if (key == "bitrate_kbps" && n >= 200 && n <= 12000) c.bitrate_kbps = n;
-    else if (key == "quality" && n >= 10 && n <= 99) c.quality = n;
-    else if (key == "gop" && n >= 1 && n <= 300) c.gop = n;
-    else return false;
-    return true;
-}
-
 void load(MppEncConfig& config) {
     std::ifstream in(CAM_CONFIG);
     if (!in && errno == ENOENT) return;
@@ -121,13 +90,13 @@ void load(MppEncConfig& config) {
 
 bool save(const MppEncConfig& c) {
     const std::string tmp = std::string(CAM_CONFIG) + ".tmp";
-    std::ofstream out(tmp);
-    out << "width=" << c.width << "\nheight=" << c.height << "\nfps=" << c.fps
-        << "\ncodec=" << codec_name(c.codec) << "\nbitrate_kbps=" << c.bitrate_kbps
-        << "\nquality=" << c.quality << "\ngop=" << c.gop
-        << "\nhflip=" << c.hflip << "\nvflip=" << c.vflip << '\n';
-    out.close();
-    if (out && rename(tmp.c_str(), CAM_CONFIG) == 0) return true;
+    FILE* out = std::fopen(tmp.c_str(), "w");
+    if (!out) return false;
+    bool saved = std::fprintf(out, "width=%u\nheight=%u\nfps=%u\ncodec=%s\nbitrate_kbps=%u\n"
+                              "quality=%u\ngop=%u\nhflip=%d\nvflip=%d\n", c.width, c.height,
+                              c.fps, codec_name(c.codec), c.bitrate_kbps, c.quality, c.gop,
+                              c.hflip, c.vflip) > 0 && std::fflush(out) == 0 && fsync(fileno(out)) == 0;
+    if (std::fclose(out) == 0 && saved && rename(tmp.c_str(), CAM_CONFIG) == 0) return true;
     unlink(tmp.c_str());
     return false;
 }

@@ -26,11 +26,12 @@ cp "$debs"/*.deb repo/
 chmod 0755 repo
 printf 'deb [trusted=yes] file:/mnt/microduck-debs ./\n' > root/etc/apt/sources.list.d/microduck-build.list
 systemd-nspawn -q --register=no -D root --bind-ro="$work/repo:/mnt/microduck-debs" \
-    --setenv=DEBIAN_FRONTEND=noninteractive /bin/sh -ec '
-        apt-get update
-        apt-get install -y --no-install-recommends microduck-zero3w-full
-        dpkg-query -W -f="\${db:Status-Status}\\n" microduck-zero3w-full | grep -qx installed
-        apt-get clean'
+    --console=pipe --setenv=DEBIAN_FRONTEND=noninteractive /bin/sh -se <<'INSTALL'
+apt-get update
+apt-get install -y --no-install-recommends microduck-zero3w-full
+dpkg-query -W -f='${db:Status-Status}\n' microduck-zero3w-full | grep -qx installed
+apt-get clean
+INSTALL
 rm root/etc/apt/sources.list.d/microduck-build.list
 tar --numeric-owner --xattrs --xattrs-include='*' --acls -cpf "$base.rootfs.tar" -C root .
 # Keep the service account ACL when the official guestfish recipe imports the tar.

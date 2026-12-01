@@ -1,3 +1,5 @@
+#include "spi_exchange.hpp"
+#include <algorithm>
 #include <microduck/s288.hpp>
 #include <cmath>
 #include <cerrno>
@@ -65,7 +67,44 @@ bool transfer(int fd, uint8_t* data, size_t size, bool writing, Clock::time_poin
         data += n; size -= n;
     }
     return true;
-} }
+}
+bool valid_reply(const uint8_t* p, unsigned id) {
+    return p[0] == 0xfc && p[1] == 0xee && (p[2] & 15) == id && get(p + 22, 4) == crc(p + 2, 20);
+}
+}
+
+bool s288::exchange_spi(int tx_fd, int rx_fd, const uint8_t (&command)[20], uint8_t (&reply)[26],
+                        unsigned id, Clock::time_point deadline) {
+    uint8_t bits[30];
+    encode_spi(command, bits);
+    const ssize_t sent = ::write(tx_fd, bits, sizeof bits);
+    if (sent != sizeof bits) { if (sent >= 0) errno = EIO; return false; }
+    uint8_t buffer[128];
+    size_t used = 0, pos = 0;
+    for (;;) {
+        const auto n = chunk(rx_fd, buffer + used, sizeof buffer - used, false, deadline);
+        if (n < 0) return false;
+        used += n;
+        for (size_t i = 0; i + sizeof command <= used; ++i) {
+            if (std::memcmp(buffer + i, command, sizeof command) == 0) {
+                pos = std::max(pos, i + sizeof command);
+                break;
+            }
+        }
+        while (pos + sizeof reply <= used) {
+            if (valid_reply(buffer + pos, id)) {
+                std::memcpy(reply, buffer + pos, sizeof reply);
+                return true;
+            }
+            ++pos;
+        }
+        if (used == sizeof buffer) {
+            used -= pos;
+            std::memmove(buffer, buffer + pos, used);
+            pos = 0;
+        }
+    }
+}
 void S288Bus::close() {
     int saved = errno;
     if (tx_fd_ >= 0) ::close(tx_fd_);
@@ -98,31 +137,16 @@ bool S288Bus::exchange(unsigned id, const S288Command& c, bool timeout_protectio
         || !fits(c.kp,1280000,0,32767) || !fits(c.kd,128000000,0,32767)) { errno = EINVAL; return false; }
     auto end = Clock::now()+wait;
     if (ioctl(rx_fd_,TCFLSH,TCIFLUSH) < 0) return false;
-    uint8_t tx[20]{0xfe,0xee}, buf[128], *rx = buf;
+    uint8_t tx[20]{0xfe,0xee}, rx[26];
     tx[2] = uint8_t(id | (c.mode << 4) | (unsigned(timeout_protection) << 7));
     put(tx+4,std::lround(c.torque*256000),2); put(tx+6,std::lround(c.speed*(2.56/(2*pi))),2);
     put(tx+8,std::lround(c.position*(32768/(2*pi))),4);
     put(tx+12,std::lround(c.kp*1280000),2); put(tx+14,std::lround(c.kd*128000000),2);
     put(tx+16,crc(tx,16),4);
-    auto valid = [id](const uint8_t* p) { return p[0]==0xfc && p[1]==0xee && (p[2]&15)==id && get(p+22,4)==crc(p+2,20); };
     if (tx_fd_ < 0) {
         if (!transfer(rx_fd_,tx,20,true,end) || !transfer(rx_fd_,rx,26,false,end)) return false;
-        if (!valid(rx)) { errno = EPROTO; return false; }
-    } else {
-        uint8_t spi[30]; encode_spi(tx,spi);
-        ssize_t sent = ::write(tx_fd_,spi,30);
-        if (sent != 30) { if (sent >= 0) errno = EIO; return false; }
-        for (int got = 0, i = 0;;) {
-            ssize_t n = chunk(rx_fd_,buf+got,sizeof buf-got,false,end);
-            if (n < 0) return false;
-            got += int(n);
-            for (int e = 0; e+20 <= got; ++e)
-                if (!std::memcmp(buf+e,tx,20)) { if (i < e+20) i = e+20; break; }
-            while (i+26 <= got && !valid(buf+i)) ++i;
-            if (i+26 <= got) { rx = buf+i; break; }
-            if (size_t(got) == sizeof buf) { std::memmove(buf,buf+i,got-i); got -= i; i = 0; }
-        }
-    }
+        if (!valid_reply(rx, id)) { errno = EPROTO; return false; }
+    } else if (!s288::exchange_spi(tx_fd_, rx_fd_, tx, rx, id, end)) return false;
     s.id = rx[2]&15; s.mode = (rx[2]>>4)&7; s.timeout = rx[2]>>7;
     s.case_temp = int(signed_get(rx+3,1)); s.winding_temp = rx[4]; s.voltage = rx[5]*0.5;
     s.rotor_torque = double(signed_get(rx+6,2))/256000; s.rotor_speed = double(signed_get(rx+8,2))*(2*pi/2.56);

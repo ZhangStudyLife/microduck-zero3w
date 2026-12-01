@@ -35,7 +35,7 @@ set --
 for so in "$rt$lib"/*.so*; do
     if [ -L "$so" ]; then continue; fi
     readelf -h "$so" | grep -q 'Machine:.*AArch64'
-    patchelf --set-rpath '$ORIGIN' "$so"
+    patchelf --set-rpath "\$ORIGIN" "$so"
     soname=$(patchelf --print-soname "$so")
     printf '%s %s (= %s)\n' "$soname" "$name" "$version" >> "debian/$name.symbols"
     set -- "$@" "-e$so"

@@ -1,4 +1,5 @@
 #include <microduck/ipc/paths.hpp>
+#include <microduck/ipc/unix_address.hpp>
 #include <microduck/at32_imu.hpp>
 
 #include <algorithm>
@@ -28,11 +29,10 @@ using Byte = std::uint8_t;
 struct Socket {
     int fd;
     explicit Socket(int type, const char* path) {
+        sockaddr_un address{};
+        if (!unix_address(address, path)) throw std::runtime_error(std::strerror(errno));
         fd = socket(AF_UNIX, type | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
         if (fd < 0) throw std::runtime_error(std::strerror(errno));
-        sockaddr_un address{};
-        address.sun_family = AF_UNIX;
-        std::strcpy(address.sun_path, path);
         unlink(path); // systemd owns and protects the socket directory.
         if (bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) < 0 ||
             (type == SOCK_SEQPACKET && listen(fd, 16) < 0)) {
@@ -120,6 +120,7 @@ std::string result_json(int result, bool changes_device = false) {
 
 class ImuService {
 public:
+    explicit ImuService(const char* device) : device_(device) {}
     void run();
 
 private:
@@ -130,6 +131,7 @@ private:
     void control();
     std::string execute(const std::string& command);
 
+    const char* device_;
     At32Imu imu_;
     Socket state_socket_{SOCK_SEQPACKET, IMU_STATE_SOCK};
     Socket fast_socket_{SOCK_SEQPACKET, IMU_FAST_SOCK};
@@ -162,7 +164,7 @@ bool ImuService::probe() {
     online_ = false;
     scanning_ = true;
     confirmation_pending_ = false;
-    const bool found = imu_.native_handle() < 0 ? imu_.scan(status_) : imu_.rescan(status_);
+    const bool found = imu_.native_handle() < 0 ? imu_.scan(status_, device_) : imu_.rescan(status_);
     scanning_ = false;
     online_ = found;
     sample_ = {};
@@ -369,9 +371,10 @@ void ImuService::run() {
 }
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 2) { std::cerr << "usage: at32-imud [serial-device]\n"; return 2; }
     try {
-        ImuService service;
+        ImuService service(argc == 2 ? argv[1] : "/dev/ttyS3");
         service.run();
     } catch (const std::exception& error) {
         std::cerr << "at32-imud: " << error.what() << '\n';

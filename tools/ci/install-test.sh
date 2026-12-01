@@ -13,14 +13,21 @@ chmod 0755 "$work/repo"
 cp "$candidate"/*.deb "$work/repo/"
 # For shared version numbers use the original published bytes.
 cp "$previous"/*.deb "$work/repo/"
-(cd "$work/repo" && dpkg-scanpackages --multiversion . /dev/null > Packages)
+export GNUPGHOME="$work/gnupg"
+install -d -m 0700 "$GNUPGHOME"
+gpg --batch --passphrase '' --quick-generate-key 'MicroDuck install test' ed25519 sign 1d
+(cd "$work/repo" && dpkg-scanpackages --multiversion . /dev/null > Packages &&
+    apt-ftparchive release . > Release && gpg --batch --clearsign -o InRelease Release)
 tar --numeric-owner --xattrs --xattrs-include='*' --acls -xJpf "$rootfs" -C "$work/root"
-echo 'deb [trusted=yes] file:/mnt/microduck-debs ./' > "$work/root/etc/apt/sources.list.d/microduck-test.list"
-systemd-nspawn -q --console=pipe --register=no -D "$work/root" --bind-ro="$work/repo:/mnt/microduck-debs" \
+gpg --batch --export > "$work/root/usr/share/keyrings/microduck-test.gpg"
+echo 'deb [signed-by=/usr/share/keyrings/microduck-test.gpg] copy:/mnt/microduck-debs ./' > "$work/root/etc/apt/sources.list.d/microduck-test.list"
+install -m 0644 tools/ci/daemon-test.py "$work/root/var/tmp/microduck-daemon-test.py"
+systemd-nspawn -q --console=pipe --register=no -D "$work/root" --bind="$work/repo:/mnt/microduck-debs" \
     --setenv=DEBIAN_FRONTEND=noninteractive /bin/bash -se -- "$new" "$old" <<'TEST'
 set -euo pipefail
 new=$1 old=$2
-apt-get update
+export LC_ALL=C
+apt-get update --error-on=any
 apt-get install -y --no-install-recommends "microduck-zero3w-full=$new" "libmicroduck-dev=$new" microduck-speech-runtime-dev
 test "$(systemctl --root=/ get-default)" = multi-user.target
 overlay=/boot/dtbo/rk3568-uart3-m0.dtbo
@@ -30,9 +37,10 @@ mapfile -t project < <(dpkg-query -W -f='${Package} ${Version}\n' 'microduck-*' 
 test "${#project[@]}" -eq 10
 install_version() {
     local v=$1 name
+    shift
     local args=()
     for name in "${project[@]}"; do args+=("$name=$v"); done
-    apt-get install -y --no-install-recommends --allow-downgrades "${args[@]}"
+    apt-get install -y --no-install-recommends --allow-downgrades "$@" "${args[@]}"
     for name in "${project[@]}"; do
         test "$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$name")" = "installed $v"
     done
@@ -43,9 +51,10 @@ mv "$overlay" "$overlay.disabled"
 mv "$custom" "$custom.disabled"
 printf 'old DTBO\n' > "$custom.disabled"
 sed -i 's/ttyFIQ0,115200n8/ttyFIQ0,1500000n8/g' /etc/kernel/cmdline
-echo '# local settings' >> /etc/microduck/cam.conf
+sed -i 's/^fps=.*/fps=17/' /etc/microduck/cam.conf
 sha256sum /etc/kernel/cmdline /etc/microduck/cam.conf > /tmp/microduck-test.sha256
 install_version "$new"
+install_version "$new" --reinstall
 test "$(systemctl --root=/ get-default)" = graphical.target
 test -f "$overlay.disabled"
 test ! -e "$overlay"
@@ -57,4 +66,39 @@ lib=/usr/lib/aarch64-linux-gnu
 grep -Fx "set(PACKAGE_VERSION \"${new%%~*}\")" "$lib/cmake/MicroDuck/MicroDuckConfigVersion.cmake"
 test -f "$lib/libmicroduck_imu.so.${new%%~*}"
 test -z "$(dpkg --audit)"
+for name in cam imu gamepad voice view; do
+    unit=$(dpkg-query -L "microduck-$name" | grep "/microduck-$name.service$")
+    read -r executable _ <<< "$(sed -n 's/^ExecStart=//p' "$unit")"
+    echo "$name: $executable"
+    test -x "$executable"
+done
+groups=$(id -nG microduck)
+echo "microduck groups: $groups"
+for group in video render dialout input audio gpio spi spidev; do
+    [[ " $groups " == *" $group "* ]] || { echo "missing group: $group" >&2; exit 1; }
+done
+
+# nspawn command mode does not run systemd's RuntimeDirectory setup.
+install -d -m 0750 -o microduck -g microduck /run/microduck/{cam,imu,view}
+runuser -u microduck -- python3 /var/tmp/microduck-daemon-test.py
+
+# Use the same signed index. Alter one byte of the archive on the repository side.
+apt-get clean
+python3 - "/mnt/microduck-debs/microduck-imu_${new}_arm64.deb" <<'CORRUPT'
+import sys
+with open(sys.argv[1], "r+b") as package:
+    package.seek(-1, 2)
+    byte = package.read(1)
+    package.seek(-1, 2)
+    package.write(bytes([byte[0] ^ 1]))
+CORRUPT
+before=$(stat -c %s /var/log/dpkg.log)
+if apt-get install -y --reinstall "microduck-imu=$new" >/tmp/reject.log 2>&1; then
+    echo "APT accepted an archive that differs from the signed index" >&2
+    exit 1
+fi
+cat /tmp/reject.log
+grep -F 'Hash Sum mismatch' /tmp/reject.log
+test "$(stat -c %s /var/log/dpkg.log)" = "$before"
+test "$(dpkg-query -W -f='${Version}' microduck-imu)" = "$new"
 TEST

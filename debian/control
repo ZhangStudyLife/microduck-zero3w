@@ -4,7 +4,8 @@ Priority: optional
 Maintainer: ZhangStudyLife <174326754+ZhangStudyLife@users.noreply.github.com>
 Build-Depends: debhelper-compat (= 13), cmake, pkg-config, device-tree-compiler,
  librockchip-mpp-dev, libevent-dev, libjson-c-dev, libssl-dev, libsrtp2-dev,
- libsystemd-dev, libevdev-dev, zlib1g-dev, microduck-speech-runtime-dev
+ libsystemd-dev, libevdev-dev, zlib1g-dev, microduck-speech-runtime-dev,
+ python3:native <!nocheck>, openssl <!nocheck>
 Standards-Version: 4.6.2
 Rules-Requires-Root: no
 
