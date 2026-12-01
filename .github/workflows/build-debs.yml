@@ -117,6 +117,7 @@ jobs:
           path: out/base
           key: radxa-arm64-rootfs-${{ hashFiles('image/base.lock') }}
       - name: Install, downgrade and upgrade in clean Radxa Bookworm
+        timeout-minutes: 30
         run: |
           set -eu
           sudo apt-get update

@@ -16,7 +16,7 @@ cp "$previous"/*.deb "$work/repo/"
 (cd "$work/repo" && dpkg-scanpackages --multiversion . /dev/null > Packages)
 tar --numeric-owner --xattrs --xattrs-include='*' --acls -xJpf "$rootfs" -C "$work/root"
 echo 'deb [trusted=yes] file:/mnt/microduck-debs ./' > "$work/root/etc/apt/sources.list.d/microduck-test.list"
-systemd-nspawn -q --register=no -D "$work/root" --bind-ro="$work/repo:/mnt/microduck-debs" \
+systemd-nspawn -q --console=pipe --register=no -D "$work/root" --bind-ro="$work/repo:/mnt/microduck-debs" \
     --setenv=DEBIAN_FRONTEND=noninteractive /bin/bash -se -- "$new" "$old" <<'TEST'
 set -eu
 new=$1 old=$2
