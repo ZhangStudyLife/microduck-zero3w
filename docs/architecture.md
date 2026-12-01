@@ -83,7 +83,7 @@ GitHub Pages 提供签名的 Bookworm arm64 软件源。板端将源公钥 `micr
 deb [signed-by=/etc/apt/keyrings/microduck.gpg] https://zhangstudylife.github.io/microduck-zero3w/ ./
 ```
 
-发布前，在仓库设置中将 Pages 的 Source 设为 GitHub Actions，并将可非交互签名的 ASCII 格式私钥存入 `APT_GPG_PRIVATE_KEY` Secret。`publish-apt` 从包构建产物生成 `Packages`、`Packages.gz` 和 `Release`（Origin 和 Label 均为 `MicroDuck`）。它在临时 GnuPG 目录中导入私钥，对 `Release` 签名生成 `InRelease` 和 `Release.gpg`，将公钥、索引、签名和软件包一起部署到 Pages。
+发布前，在仓库设置中将 Pages 的 Source 设为 GitHub Actions，并将可非交互签名的 ASCII 格式私钥存入 `APT_GPG_PRIVATE_KEY` Secret。`prepare-apt` 从包构建产物生成 `Packages`、`Packages.gz` 和 `Release`（Origin 和 Label 均为 `MicroDuck`）。它在临时 GnuPG 目录中导入私钥，对 `Release` 签名生成 `InRelease` 和 `Release.gpg`，将公钥、索引、签名和软件包一起归档。`publish-apt` 使用准备作业传入的产物名称部署到 Pages。单独重跑发布作业时会复用同一份归档。
 
 本地使用时，将 `.deb` 放在同一目录，在装有 `apt-utils` 的主机运行 `packaging/apt-repo/build-repo.sh /srv/microduck/debs`。本机的源条目为 `deb [trusted=yes] file:/srv/microduck/debs ./`。增删包后重新生成索引。
 
