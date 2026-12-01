@@ -1,4 +1,4 @@
-"""A loopback TLS peer for the installed protocol, using only the standard library."""
+"""A loopback TLS peer for the Doubao WebSocket protocol, using only the standard library."""
 import base64
 import gzip
 import hashlib

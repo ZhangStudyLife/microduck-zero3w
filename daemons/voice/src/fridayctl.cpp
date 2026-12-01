@@ -1,4 +1,5 @@
 #include <microduck/ipc/paths.hpp>
+#include <microduck/ipc/unix_address.hpp>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
@@ -16,9 +17,7 @@ int main(int argc, char** argv) {
     }
     const char* path = argc == 4 ? argv[3] : VOICE_SOCK;
     sockaddr_un addr{};
-    if (std::strlen(path) >= sizeof addr.sun_path) { std::fputs("socket path too long\n", stderr); return 2; }
-    addr.sun_family = AF_UNIX;
-    std::strcpy(addr.sun_path, path);
+    if (!unix_address(addr, path)) { std::fputs("socket path too long\n", stderr); return 2; }
     int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (fd < 0) { std::perror("socket"); return 1; }
     struct Socket { int fd; ~Socket() { close(fd); } } socket_owner{fd};

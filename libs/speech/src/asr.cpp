@@ -118,7 +118,7 @@ string gzip(const string& input, bool encode) {
         rc = encode ? deflate(&z,Z_FINISH) : inflate(&z,Z_NO_FLUSH);
         require(rc == Z_OK || rc == Z_STREAM_END, "invalid gzip payload");
         out.append(reinterpret_cast<char*>(buf), sizeof(buf)-z.avail_out);
-        require(out.size() <= 16*1024*1024, "gzip payload too large");
+        require(out.size() <= 16UL*1024*1024, "gzip payload too large");
     } while (rc != Z_STREAM_END);
     return out;
 }
@@ -244,14 +244,14 @@ struct Cloud {
             require(!(input[0]&112) && !(input[1]&128),"invalid server frame");
             if (input.size()<h) break;
             if (h>2) n=number(input,2,h-2);
-            require(n<=16*1024*1024 && (op<8 || (fin && n<=125)),"invalid WebSocket length");
+            require(n<=16UL*1024*1024 && (op<8 || (fin && n<=125)),"invalid WebSocket length");
             if (input.size()<h+n) break;
             string body=input.substr(h,n); input.erase(0,h+n);
             if (op==8) { send(frame(8,body)); std::lock_guard lock(mutex); require(!aliyun && finishing,"server closed session"); return true; }
             if (op==9) { send(frame(10,body)); continue; }
             if (op==10) continue;
             require(fragmented ? op==0 : op==(aliyun?1:2),"unexpected WebSocket opcode");
-            message+=body; require(message.size()<=16*1024*1024,"WebSocket message too large");
+            message+=body; require(message.size()<=16UL*1024*1024,"WebSocket message too large");
             if (!fin) { if (op) fragmented=op; continue; }
             fragmented=0; if (receive(message)) return true; message.clear();
         }

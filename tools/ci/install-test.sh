@@ -21,7 +21,7 @@ gpg --batch --passphrase '' --quick-generate-key 'MicroDuck install test' ed2551
 tar --numeric-owner --xattrs --xattrs-include='*' --acls -xJpf "$rootfs" -C "$work/root"
 gpg --batch --export > "$work/root/usr/share/keyrings/microduck-test.gpg"
 echo 'deb [signed-by=/usr/share/keyrings/microduck-test.gpg] http://127.0.0.1:18763 ./' > "$work/root/etc/apt/sources.list.d/microduck-test.list"
-install -m 0644 tools/ci/daemon-test.py "$work/root/tmp/daemon-test.py"
+install -m 0644 tools/ci/daemon-test.py "$work/root/var/tmp/microduck-daemon-test.py"
 systemd-nspawn -q --console=pipe --register=no -D "$work/root" --bind="$work/repo:/mnt/microduck-debs" \
     --setenv=DEBIAN_FRONTEND=noninteractive /bin/bash -se -- "$new" "$old" <<'TEST'
 set -euo pipefail
@@ -80,7 +80,7 @@ done
 
 # nspawn command mode does not run systemd's RuntimeDirectory setup.
 install -d -m 0750 -o microduck -g microduck /run/microduck/{cam,imu,view}
-runuser -u microduck -- python3 /tmp/daemon-test.py
+runuser -u microduck -- python3 /var/tmp/microduck-daemon-test.py
 
 # Use the same signed index. Alter one byte of the archive on the repository side.
 apt-get clean

@@ -1,7 +1,7 @@
 add_executable(microduck-regression regression.cpp)
-target_link_libraries(microduck-regression PRIVATE microduck_s288 microduck_imu microduck_ipc Threads::Threads util)
+target_link_libraries(microduck-regression PRIVATE microduck_s288 microduck_audio microduck_imu microduck_ipc Threads::Threads util)
 target_include_directories(microduck-regression PRIVATE ${PROJECT_SOURCE_DIR}/libs/speech/src ${PROJECT_SOURCE_DIR}/libs/s288/src)
-foreach(scenario camera-ring asr-queues imu-serial s288-serial s288-spi)
+foreach(scenario camera-ring mic-shm-mode asr-queues imu-serial s288-serial s288-spi)
     add_test(NAME ${scenario} COMMAND microduck-regression ${scenario})
 endforeach()
 

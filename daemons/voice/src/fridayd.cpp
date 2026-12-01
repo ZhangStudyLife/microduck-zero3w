@@ -604,7 +604,7 @@ struct Wav {
 
     float sample() {
         int16_t v[2]{};
-        if (!in.read(reinterpret_cast<char*>(v), 2 * channels))
+        if (!in.read(reinterpret_cast<char*>(v), std::streamsize(channels) * 2))
             throw std::runtime_error("truncated WAV data");
         return channels == 2 ? (int(v[0]) + v[1]) / 65536.f : v[0] / 32768.f;
     }
@@ -1186,12 +1186,13 @@ private:
     mutable std::mutex mu_;
     std::condition_variable cv_, done_cv_;
     std::thread worker_;
-    bool stop_worker_ = false;
-    bool worker_loading_ = false;
 
     string target_backend_, target_models_dir_;
     int target_threads_ = 0;
     bool want_unload_ = false;
+    bool stop_worker_ = false;
+    bool worker_loading_ = false;
+    bool load_event_dirty_ = false;
     uint64_t config_ver_ = 0, handled_ver_ = 0;
 
     string loaded_backend_;
@@ -1199,10 +1200,10 @@ private:
     string load_state_ = "idle";
     int64_t load_start_ms_ = 0, load_ms_ = -1;
     string load_error_;
-    bool load_event_dirty_ = false;
 
     uint64_t session_gen_ = 0;
     string session_backend_;
+    int definite_count_ = 0;
     bool session_is_cloud_ = true;
     bool local_session_active_ = false;
     bool local_reset_needed_ = false;
@@ -1211,7 +1212,6 @@ private:
     std::deque<float> pcm_q_;
     uint64_t dropped_frames_ = 0;
     Callback cb_;
-    int definite_count_ = 0;
     string cumulative_;
 
     std::mutex cloud_mu_;
@@ -1304,8 +1304,8 @@ int live(Options& o, KwsEngine& kws) {
                 if (muted) std::fill_n(pcm, 320, 0);
                 else if (rms > 0.045f) last_voice = now;
                 ring.push(pcm, 320);
-                live_rms_x1000 = static_cast<int>(rms * 1000 + 0.5f);
-                live_gain_x100 = static_cast<int>(agc.current_gain() * 100 + 0.5f);
+                live_rms_x1000 = std::lround(rms * 1000);
+                live_gain_x100 = std::lround(agc.current_gain() * 100);
             }
         } catch (const std::exception& e) {
             std::fprintf(stderr, "capture: %s\n", e.what());
@@ -1336,7 +1336,7 @@ int live(Options& o, KwsEngine& kws) {
                             KwsHit hit;
                             float peak = 0.0f;
                             if (kws.feed(buf, n, hit, &peak)) {
-                                int px = static_cast<int>(hit.score * 1000 + 0.5f);
+                                int px = std::lround(hit.score * 1000);
                                 int cur = kws_peak_x1000.load();
                                 while (px > cur && !kws_peak_x1000.compare_exchange_weak(cur, px)) {}
                                 lock.lock();
@@ -1345,7 +1345,7 @@ int live(Options& o, KwsEngine& kws) {
                                     armed = false;
                                 }
                             } else {
-                                int px = static_cast<int>(peak * 1000 + 0.5f);
+                                int px = std::lround(peak * 1000);
                                 int cur = kws_peak_x1000.load();
                                 while (px > cur && !kws_peak_x1000.compare_exchange_weak(cur, px)) {}
                             }

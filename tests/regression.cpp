@@ -1,4 +1,6 @@
 #include <microduck/at32_imu.hpp>
+#include <microduck/mic.hpp>
+#include <sys/stat.h>
 #include <microduck/ipc/cam_ipc.hpp>
 #include <microduck/s288.hpp>
 #include "audio_queue.hpp"
@@ -61,6 +63,21 @@ static void camera_ring() {
     assert(!cam_copy_slot(ring, last, copy.data()));
     close(notices[0]);
     munmap(ring, CAM_RING_BYTES);
+}
+
+static void mic_shm_mode() {
+    const auto card = "ctest-" + std::to_string(getpid());
+    const auto path = "/dev/shm/microduck_mic_" + card;
+    Microphone mic;
+    const auto mask = umask(0077);
+    assert(!mic.open(card.c_str())); // No ALSA device. The ring is created before PCM lookup.
+    umask(mask);
+    struct stat info{};
+    assert(stat(path.c_str(), &info) == 0 && (info.st_mode & 0777) == 0666);
+    assert(chmod(path.c_str(), 0660) == 0);
+    assert(!mic.open(card.c_str()));
+    assert(stat(path.c_str(), &info) == 0 && (info.st_mode & 0777) == 0660);
+    assert(unlink(path.c_str()) == 0);
 }
 
 static void asr_queues() {
@@ -186,6 +203,7 @@ int main(int argc, char** argv) {
     assert(argc == 2);
     std::string_view scenario = argv[1];
     if (scenario == "camera-ring") camera_ring();
+    else if (scenario == "mic-shm-mode") mic_shm_mode();
     else if (scenario == "asr-queues") asr_queues();
     else if (scenario == "imu-serial") imu_serial();
     else if (scenario == "s288-spi") s288_spi();

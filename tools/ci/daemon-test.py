@@ -216,8 +216,10 @@ def main():
                 peer.close()
                 peer = None
                 state_until(state, lambda s: not s["online"] and not s["valid"])
-                time.sleep(2.6)
-                state_until(state, lambda s: not s["online"] and not s["valid"])
+                deadline = time.monotonic() + 2.6
+                while time.monotonic() < deadline:
+                    offline = json.loads(state.recv(4096))
+                    assert not offline["online"] and not offline["valid"], offline
                 peer = SerialPeer(device)
                 state_until(state, lambda s: s["online"])
                 os.write(peer.master, pose(500))
