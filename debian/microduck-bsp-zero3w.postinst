@@ -3,7 +3,7 @@ set -eu
 
 if [ "$1" = configure ]; then
     systemd-sysusers /usr/lib/sysusers.d/microduck.conf
-    for group in video dialout input audio gpio spi; do
+    for group in video render dialout input audio gpio spi spidev; do
         if getent group "$group" >/dev/null; then usermod -aG "$group" microduck; fi
     done
     if getent passwd radxa >/dev/null; then usermod -aG microduck radxa; fi
