@@ -83,7 +83,20 @@ GitHub Pages 提供签名的 Bookworm arm64 软件源。板端将源公钥 `micr
 deb [signed-by=/etc/apt/keyrings/microduck.gpg] https://zhangstudylife.github.io/microduck-zero3w/ ./
 ```
 
-发布前，在仓库设置中将 Pages 的 Source 设为 GitHub Actions，并将可非交互签名的 ASCII 格式私钥存入 `APT_GPG_PRIVATE_KEY` Secret。`prepare-apt` 从包构建产物生成 `Packages`、`Packages.gz` 和 `Release`（Origin 和 Label 均为 `MicroDuck`）。它在临时 GnuPG 目录中导入私钥，对 `Release` 签名生成 `InRelease` 和 `Release.gpg`，将公钥、索引、签名和软件包一起归档。`publish-apt` 使用准备作业传入的产物名称部署到 Pages。单独重跑发布作业时会复用同一份归档。
+候选源与稳定源共用公钥。需要在板上试用候选版时，保留稳定源配置并执行以下命令。`-t testing` 会为本次安装选择候选版本及其依赖。候选源的签名索引带有 `NotAutomatic: yes`，默认升级继续选择稳定源。
+
+```sh
+echo 'deb [signed-by=/etc/apt/keyrings/microduck.gpg] https://zhangstudylife.github.io/microduck-zero3w/testing/ ./' | sudo tee /etc/apt/sources.list.d/microduck-testing.list
+sudo apt update
+apt-cache policy microduck-zero3w-full
+sudo apt-get -t testing install microduck-zero3w-full
+```
+
+候选与正式发布使用指向 `main` 已合并提交的标签。以 `0.1.3` 为例：
+
+- `v0.1.3-rc.1` 为十个主包生成 Debian 版本 `0.1.3`，通过 ARM64 安装测试后上传到 `/testing/`。若需修订，再用 `v0.1.3-rc.2`，主包版本为 `0.1.3+build2`。这样已装首个候选的板子可以用 APT 升级；同一标签重跑会复用首次发布的包。三个语音包按各自锁文件的版本发布。
+- 验收后，在通过测试的同一提交上打 `v0.1.3`。正式流程核对候选源签名、提交、版本和每个文件的 SHA-256，将候选包原样复制到稳定源，并在 GitHub Release 归档相同的 `.deb` 与 `SHA256SUMS`。稳定源保留上一版供降级；已安装该候选的板子使用相同的包版本。
+- 两个源通过同一份 Pages 归档一起部署。发布作业单独重跑时核对线上两个签名索引的指纹，防止较早的归档覆盖之后的发布。Pages 的 Source 设为 GitHub Actions，仓库环境使用 `APT_GPG_PRIVATE_KEY` 签名，验签公钥位于 `packaging/apt-repo/microduck.gpg`。
 
 本地使用时，将 `.deb` 放在同一目录，在装有 `apt-utils` 的主机运行 `packaging/apt-repo/build-repo.sh /srv/microduck/debs`。本机的源条目为 `deb [trusted=yes] file:/srv/microduck/debs ./`。增删包后重新生成索引。
 
@@ -91,8 +104,8 @@ deb [signed-by=/etc/apt/keyrings/microduck.gpg] https://zhangstudylife.github.io
 
 - 路线 B 在具备 systemd-nspawn、guestfish、gdisk、parted、xz、dpkg-scanpackages 和网络访问的 Linux arm64 主机上执行 `sudo image/build-from-official-rootfs.sh DEBS_DIR OUTPUT_DIR`。准备容纳 rootfs、未压缩 tar 和磁盘镜像的临时空间。脚本按 base.lock 下载、校验两个实际输入，在独立 rootfs 中安装元包，使用官方分区和 bootloader 配方生成压缩镜像。此路线保留 KDE 软件包，默认进入 multi-user.target。
 - 路线 C 在配置好的 rsdk 开发环境执行 `image/rsdk/build.sh DEBS_DIR OUTPUT_DIR`，按 rsdk.lock 浅检出源码并初始化子模块，从 bookworm cli 生成无桌面镜像。两条路线均使用当前可用的 Debian/Radxa 依赖仓。
-- 推送到 `main`、向 `main` 发起 PR、推送 `v*` 标签或手动运行 `build-debs.yml` 都会构建软件包。`packages` 在 GitHub 托管的 `ubuntu-24.04-arm` 上使用 `debian:bookworm` 容器原生构建。容器校验 Radxa keyring 包的 SHA-256 后启用 `bookworm` 和 `rk3566-bookworm` 两个签名源，分别获取 RKNN 和 MPP 依赖。十个主包和三个按锁文件构建的语音包一并上传为 `microduck-bookworm-debs`。
-- PR 生成带 ~pr 后缀的候选包，手动构建只上传产物。CI 在原生 ARM64 上跑带 ASan/UBSan 的 CTest 和 Lintian，并在锁定的 Radxa Bookworm 根文件系统中真实安装、降级、再升级。正式标签须与 debian/changelog 版本匹配，且属于 main 历史。通过后发布签名 APT 索引，保留本版及上一版，并在 GitHub Release 归档当前包与 SHA256SUMS。
+- `main`、PR、手动运行和候选标签触发 ARM64 构建。`packages` 在 GitHub 托管的 `ubuntu-24.04-arm` 上使用 `debian:bookworm` 容器。容器校验 Radxa keyring 包的 SHA-256，启用 `bookworm` 和 `rk3566-bookworm` 两个签名源获取 RKNN 和 MPP 依赖。
+- PR 包带 `~pr` 后缀，手动构建只上传产物。CI 运行 clang-tidy、ASan/UBSan CTest、核心代码覆盖率和 Lintian。`install-test` 在锁定的 Radxa Bookworm 根文件系统中做安装、降级、升级和真实守护进程测试，使用临时签名源演练晋级，最后将验过的十三个包上传为 `microduck-bookworm-debs`。
 - 镜像工作流 `build-image.yml` 仍由手动触发，使用自托管的 `microduck-image` ARM64 runner，从指定包构建 run 下载同名产物并制镜。该主机需具备相应的非交互 sudo 权限，路线 C 还需预装 rsdk 构建工具。
 - 板端验收顺序为安装元包、重启、核对八个 overlay 与串口、检查五个 unit，再测试手柄输入/振动、IMU 高速流、摄像头推流/保存、语音唤醒和 ASR 切换、网页资源与控制接口。配置密钥和实际识别模型后验证云端及本地识别。
 
