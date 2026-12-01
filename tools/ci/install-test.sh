@@ -69,10 +69,13 @@ test -z "$(dpkg --audit)"
 for name in cam imu gamepad voice view; do
     unit=$(dpkg-query -L "microduck-$name" | grep "/microduck-$name.service$")
     read -r executable _ <<< "$(sed -n 's/^ExecStart=//p' "$unit")"
+    echo "$name: $executable"
     test -x "$executable"
 done
+groups=$(id -nG microduck)
+echo "microduck groups: $groups"
 for group in video render dialout input audio gpio spi spidev; do
-    id -nG microduck | tr ' ' '\n' | grep -Fx "$group"
+    [[ " $groups " == *" $group "* ]] || { echo "missing group: $group" >&2; exit 1; }
 done
 
 # nspawn command mode does not run systemd's RuntimeDirectory setup.
