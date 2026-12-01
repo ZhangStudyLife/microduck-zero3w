@@ -171,11 +171,18 @@ jobs:
             if [ -f "release/${deb##*/}" ]; then cp "$deb" release/; fi
           done
           (cd release && sha256sum *.deb > SHA256SUMS)
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            gh release download "$GITHUB_REF_NAME" --dir release --clobber
-            (cd release && sha256sum -c SHA256SUMS)
+          if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes
+          fi
+          if gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' | grep -Fxq SHA256SUMS; then
+            gh release download "$GITHUB_REF_NAME" --dir archived
+            diff <(ls -1 release) <(ls -1 archived)
+            (cd archived && sha256sum --strict -c SHA256SUMS)
+            cp archived/*.deb release/
           else
-            gh release create "$GITHUB_REF_NAME" release/* --draft --verify-tag --generate-notes
+            test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
+            gh release upload "$GITHUB_REF_NAME" release/*.deb --clobber
+            gh release upload "$GITHUB_REF_NAME" release/SHA256SUMS
           fi
           mkdir site
           cp previous/*.deb site/
