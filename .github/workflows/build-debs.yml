@@ -26,7 +26,7 @@ jobs:
             git ls-files -z '*.sh' 'debian/*.post*'
             git grep -Ilz -E '^#!.*(ba|da|k|z)?sh([[:space:]]|$)' --
           } | sort -zu | xargs -0 -r shellcheck -x
-          git ls-files -z '*.py' daemons/cam/camctl daemons/gamepad/gamepadctl | xargs -0 -r python3 -m py_compile
+          git ls-files -z '*.py' daemons/cam/camctl daemons/gamepad/gamepadctl daemons/control/robotctl | xargs -0 -r python3 -m py_compile
 
   packages:
     if: github.event_name != 'push' || github.ref_type != 'tag' || contains(github.ref_name, '-rc.')
@@ -169,10 +169,14 @@ jobs:
           sudo bash tools/ci/install-test.sh "$base" out/current out/previous
       - name: Exercise signed staging and byte-for-byte promotion
         run: bash tools/ci/channel-test.sh
+      - name: Record source commit for image builds
+        run: git rev-parse HEAD > out/current/SOURCE_COMMIT
       - uses: actions/upload-artifact@v4
         with:
           name: microduck-bookworm-debs
-          path: out/current/*.deb
+          path: |
+            out/current/*.deb
+            out/current/SOURCE_COMMIT
           if-no-files-found: error
 
   prepare-apt:

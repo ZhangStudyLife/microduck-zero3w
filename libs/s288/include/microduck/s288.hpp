@@ -25,6 +25,7 @@ public:
     S288Bus& operator=(const S288Bus&) = delete;
     bool open(const char* rx_device = "/dev/ttyS4", const char* tx_spi = "/dev/spidev1.0"); // 固定 6 Mbps、8N1；失败返回 false，原因见 errno。
     void close();
+    static bool valid_command(unsigned id, const S288Command& command);
     // 电机超时保护位、主机收发总等待时间必须显式传入，没有默认值。
     // timeout_protection=false 同时按协议请求清除电机超时标志。
     // 仅支持 ID 0～14，不广播；失败时 state 不变，原因见 errno。

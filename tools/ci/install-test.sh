@@ -32,13 +32,17 @@ test "$(systemctl --root=/ get-default)" = multi-user.target
 overlay=/boot/dtbo/rk3568-uart3-m0.dtbo
 custom=/boot/dtbo/microduck-audio.dtbo
 test -f "$overlay"
-mapfile -t project < <(dpkg-query -W -f='${Package} ${Version}\n' 'microduck-*' 'libmicroduck*' | awk -v v="$new" '$2==v {print $1}')
-test "${#project[@]}" -eq 10
+test "$(systemctl --root=/ is-enabled microduck-control.service)" = disabled
+test -f /var/lib/microduck/control/joints.conf
 install_version() {
-    local v=$1 name
+    local v=$1 name deb
     shift
-    local args=()
-    for name in "${project[@]}"; do args+=("$name=$v"); done
+    local args=() project=()
+    for deb in /mnt/microduck-debs/*_"${v}"_arm64.deb; do
+        name=$(dpkg-deb -f "$deb" Package)
+        project+=("$name")
+        args+=("$name=$v")
+    done
     apt-get install -y --no-install-recommends --allow-downgrades "$@" "${args[@]}"
     for name in "${project[@]}"; do
         test "$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$name")" = "installed $v"
@@ -53,7 +57,10 @@ sed -i 's/ttyFIQ0,115200n8/ttyFIQ0,1500000n8/g' /etc/kernel/cmdline
 sed -i 's/^fps=.*/fps=17/' /etc/microduck/cam.conf
 sha256sum /etc/kernel/cmdline /etc/microduck/cam.conf > /tmp/microduck-test.sha256
 install_version "$new"
+echo '# local calibration' >> /var/lib/microduck/control/joints.conf
 install_version "$new" --reinstall
+grep -Fx '# local calibration' /var/lib/microduck/control/joints.conf
+test "$(systemctl --root=/ is-enabled microduck-control.service)" = disabled
 test "$(systemctl --root=/ get-default)" = graphical.target
 test -f "$overlay.disabled"
 test ! -e "$overlay"
@@ -66,7 +73,7 @@ upstream=${new%%[~+]*}
 grep -Fx "set(PACKAGE_VERSION \"$upstream\")" "$lib/cmake/MicroDuck/MicroDuckConfigVersion.cmake"
 test -f "$lib/libmicroduck_imu.so.$upstream"
 test -z "$(dpkg --audit)"
-for name in cam imu gamepad voice view; do
+for name in cam imu gamepad voice view control; do
     unit=$(dpkg-query -L "microduck-$name" | grep "/microduck-$name.service$")
     read -r executable _ <<< "$(sed -n 's/^ExecStart=//p' "$unit")"
     echo "$name: $executable"

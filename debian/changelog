@@ -4,6 +4,8 @@ microduck (0.1.3) bookworm; urgency=medium
   * Stage tested archives in a signed APT channel and promote the same bytes.
   * Provide board acceptance checks, optional ASR model installation and
     watchdog and journal settings for new installations.
+  * Package the S288 joint controller for manual activation and verify
+    the official Bookworm disk image.
 
  -- ZhangStudyLife <174326754+ZhangStudyLife@users.noreply.github.com>  Wed, 02 Dec 2026 01:18:00 +0800
 

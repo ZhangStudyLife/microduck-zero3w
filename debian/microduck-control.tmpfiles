@@ -1,0 +1,2 @@
+d /var/lib/microduck/control 0750 microduck microduck -
+C /var/lib/microduck/control/joints.conf 0600 microduck microduck - /usr/share/microduck/control/joints.conf

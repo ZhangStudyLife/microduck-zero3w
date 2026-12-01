@@ -1,0 +1,18 @@
+[Unit]
+Description=MicroDuck S288 joint controller
+
+[Service]
+User=microduck
+Group=microduck
+RuntimeDirectory=microduck/control
+RuntimeDirectoryMode=0750
+StateDirectory=microduck/control
+StateDirectoryMode=0750
+WorkingDirectory=/var/lib/microduck/control
+UMask=0007
+ExecStart=/usr/libexec/microduck/robotd /dev/ttyS4 /dev/spidev1.0
+TimeoutStopSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=multi-user.target
