@@ -10,9 +10,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/root" "$work/repo"
 chmod 0755 "$work/repo"
-cp "$candidate"/*.deb "$work/repo/"
-# For shared version numbers use the original published bytes.
 cp "$previous"/*.deb "$work/repo/"
+cp "$candidate"/*.deb "$work/repo/"
 export GNUPGHOME="$work/gnupg"
 install -d -m 0700 "$GNUPGHOME"
 gpg --batch --passphrase '' --quick-generate-key 'MicroDuck install test' ed25519 sign 1d
@@ -63,8 +62,9 @@ dpkg-deb --fsys-tarfile /mnt/microduck-debs/microduck-bsp-zero3w_"$new"_arm64.de
     tar -xOf - ".$custom" | cmp - "$custom.disabled"
 sha256sum -c /tmp/microduck-test.sha256
 lib=/usr/lib/aarch64-linux-gnu
-grep -Fx "set(PACKAGE_VERSION \"${new%%~*}\")" "$lib/cmake/MicroDuck/MicroDuckConfigVersion.cmake"
-test -f "$lib/libmicroduck_imu.so.${new%%~*}"
+upstream=${new%%[~+]*}
+grep -Fx "set(PACKAGE_VERSION \"$upstream\")" "$lib/cmake/MicroDuck/MicroDuckConfigVersion.cmake"
+test -f "$lib/libmicroduck_imu.so.$upstream"
 test -z "$(dpkg --audit)"
 for name in cam imu gamepad voice view; do
     unit=$(dpkg-query -L "microduck-$name" | grep "/microduck-$name.service$")

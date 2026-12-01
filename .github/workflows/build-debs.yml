@@ -2,18 +2,21 @@ name: Build Bookworm arm64 packages
 on:
   push:
     branches: [main]
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+', 'v[0-9]+.[0-9]+.[0-9]+-rc.[0-9]+']
   pull_request:
     branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
+env:
+  APT_URL: https://zhangstudylife.github.io/microduck-zero3w
 concurrency:
   group: ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'pages' || format('debs-{0}', github.run_id) }}
   cancel-in-progress: false
 
 jobs:
   lint:
+    if: github.event_name != 'push' || github.ref_type != 'tag' || contains(github.ref_name, '-rc.')
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -26,6 +29,7 @@ jobs:
           git ls-files -z '*.py' daemons/cam/camctl daemons/gamepad/gamepadctl | xargs -0 -r python3 -m py_compile
 
   packages:
+    if: github.event_name != 'push' || github.ref_type != 'tag' || contains(github.ref_name, '-rc.')
     runs-on: ubuntu-24.04-arm
     container:
       image: debian:bookworm
@@ -62,12 +66,13 @@ jobs:
           set -eu
           version=$(dpkg-parsechangelog -SVersion)
           if [ "$GITHUB_EVENT_NAME/$GITHUB_REF_TYPE" = push/tag ]; then
-            test "$GITHUB_REF_NAME" = "v$version"
+            build_version=$(python3 packaging/apt-repo/channels.py version "$version" "$GITHUB_REF_NAME")
           else
             build=ci
             if [ -n "$PR_NUMBER" ]; then build=pr$PR_NUMBER; fi
-            sed -i "1s/($version)/($version~$build.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT)/" debian/changelog
+            build_version=$version~$build.$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT
           fi
+          sed -i "1s/($version)/($build_version)/" debian/changelog
 
       - name: Build locked speech packages and install build dependencies
         run: |
@@ -124,7 +129,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: microduck-bookworm-debs
+          name: built-debs
           path: src/out/debs/*.deb
           if-no-files-found: error
 
@@ -140,10 +145,12 @@ jobs:
         run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
       - uses: actions/download-artifact@v4
         with:
-          name: microduck-bookworm-debs
+          name: built-debs
           path: out/current
       - name: Get signed previous packages
-        run: bash packaging/apt-repo/download-previous.sh out/previous
+        run: |
+          bash packaging/apt-repo/download-previous.sh out/previous
+          python3 packaging/apt-repo/channels.py reuse-vendors out/current out/previous "$APT_URL"
       - uses: actions/cache@v4
         with:
           path: out/base
@@ -160,16 +167,20 @@ jobs:
           if [ ! -e "$base" ]; then curl -fL --retry 2 "$url" -o "$base"; fi
           echo "$digest  $base" | sha512sum -c -
           sudo bash tools/ci/install-test.sh "$base" out/current out/previous
+      - name: Exercise signed staging and byte-for-byte promotion
+        run: bash tools/ci/channel-test.sh
       - uses: actions/upload-artifact@v4
-        if: github.event_name == 'push' && github.ref_type == 'tag'
         with:
-          name: previous-release-debs
-          path: out/previous/*.deb
+          name: microduck-bookworm-debs
+          path: out/current/*.deb
           if-no-files-found: error
 
   prepare-apt:
     needs: [lint, install-test]
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' &&
+      ((needs.lint.result == 'success' && needs.install-test.result == 'success') ||
+       (!contains(github.ref_name, '-rc.') && needs.lint.result == 'skipped' && needs.install-test.result == 'skipped'))
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -178,74 +189,54 @@ jobs:
       PAGES_ARTIFACT: github-pages-${{ github.run_attempt }}
     outputs:
       pages_artifact: ${{ env.PAGES_ARTIFACT }}
+      source_snapshot: ${{ steps.channels.outputs.source_snapshot }}
+      target_snapshot: ${{ steps.channels.outputs.target_snapshot }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Verify the tag points to a merged commit
+        run: git merge-base --is-ancestor HEAD origin/main
       - uses: actions/download-artifact@v4
+        if: contains(github.ref_name, '-rc.')
         with:
           name: microduck-bookworm-debs
-          path: release
-      - uses: actions/download-artifact@v4
-        with:
-          name: previous-release-debs
-          path: previous
-
-      - name: Generate APT indexes
+          path: tested
+      - name: Prepare signed APT channels
+        id: channels
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends apt-utils gnupg
+          GNUPGHOME=$(mktemp -d)
+          export GNUPGHOME
+          trap 'rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
+          python3 packaging/apt-repo/channels.py prepare "$(dpkg-parsechangelog -SVersion)" "$GITHUB_REF_NAME" \
+            "$(git rev-parse HEAD)" "$APT_URL" site --debs tested >> "$GITHUB_OUTPUT"
+      - name: Archive the promoted candidate in a draft GitHub Release
+        if: "!contains(github.ref_name, '-rc.')"
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -eu
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends apt-utils gnupg
-          latest=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')
-          if [ -n "$latest" ]; then dpkg --compare-versions "${latest#v}" le "${GITHUB_REF_NAME#v}"; fi
-          for deb in previous/*.deb; do
-            if [ -f "release/${deb##*/}" ]; then cp "$deb" release/; fi
-          done
+          set -euo pipefail
+          rc=$(sed -n 's/^X-MicroDuck-Tag: //p' site/testing/Release)
+          test "$(git rev-parse "refs/tags/$rc^{commit}")" = "$(git rev-parse HEAD)"
+          mkdir release
+          cp site/testing/*.deb release/
           (cd release && sha256sum *.deb > SHA256SUMS)
           if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release create "$GITHUB_REF_NAME" --draft --verify-tag --generate-notes
           fi
           if gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name' | grep -Fxq SHA256SUMS; then
             gh release download "$GITHUB_REF_NAME" --dir archived
-            diff <(ls -1 release) <(ls -1 archived)
-            (cd archived && sha256sum --strict -c SHA256SUMS)
-            cp archived/*.deb release/
+            diff -qr release archived
           else
             test "$(gh release view "$GITHUB_REF_NAME" --json isDraft --jq .isDraft)" = true
             gh release upload "$GITHUB_REF_NAME" release/*.deb --clobber
             gh release upload "$GITHUB_REF_NAME" release/SHA256SUMS
           fi
-          mkdir site
-          cp previous/*.deb site/
-          cp release/*.deb site/
-          packaging/apt-repo/build-repo.sh site
-
-      - name: Sign and prepare the public APT repository
-        env:
-          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
-        run: |
-          set -eu
-          GNUPGHOME=$(mktemp -d)
-          export GNUPGHOME
-          trap 'rm -rf "$GNUPGHOME"' EXIT
-          chmod 0700 "$GNUPGHOME"
-          printf '%s\n' "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
-          gpg --batch --yes --export > site/microduck.gpg
-          gpg --batch --yes --digest-algo SHA256 --clearsign -o site/InRelease site/Release
-          gpg --batch --yes --digest-algo SHA256 -abs -o site/Release.gpg site/Release
-          touch site/.nojekyll
-          cat > site/index.html <<'EOF'
-          <!doctype html>
-          <html lang="zh-CN">
-          <meta charset="utf-8">
-          <title>MicroDuck Zero 3W APT 源</title>
-          <h1>MicroDuck Zero 3W APT 源</h1>
-          <p>适用于 Radxa Zero 3W 的 Debian 12 Bookworm arm64 软件包。</p>
-          <p>源地址：<a href="https://zhangstudylife.github.io/microduck-zero3w/">https://zhangstudylife.github.io/microduck-zero3w/</a></p>
-          <p>在 Radxa 官方 Bookworm 镜像上运行以下命令，首次安装后执行 <code>sudo reboot</code>。</p>
-          <pre><code>sudo sh -c 'install -d -m 0755 /etc/apt/keyrings &amp;&amp; curl -fsSL https://zhangstudylife.github.io/microduck-zero3w/microduck.gpg -o /etc/apt/keyrings/microduck.gpg &amp;&amp; echo "deb [signed-by=/etc/apt/keyrings/microduck.gpg] https://zhangstudylife.github.io/microduck-zero3w/ ./" &gt; /etc/apt/sources.list.d/microduck.list &amp;&amp; apt update &amp;&amp; apt install -y microduck-zero3w-full'</code></pre>
-          </html>
-          EOF
-
       - uses: actions/upload-pages-artifact@v3
         with:
           name: ${{ env.PAGES_ARTIFACT }}
@@ -253,6 +244,7 @@ jobs:
 
   publish-apt:
     needs: prepare-apt
+    if: "!cancelled() && needs.prepare-apt.result == 'success'"
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -262,12 +254,24 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/checkout@v4
+      - name: Check both public channels before deploying the prepared site
+        env:
+          SOURCE: ${{ needs.prepare-apt.outputs.source_snapshot }}
+          TARGET: ${{ needs.prepare-apt.outputs.target_snapshot }}
+        run: |
+          live=$(python3 packaging/apt-repo/channels.py snapshot "$APT_URL")
+          if [[ "$live" != "$SOURCE" && "$live" != "$TARGET" ]]; then
+            echo "APT changed since this Pages archive was prepared. Rerun the full workflow." >&2
+            exit 1
+          fi
       - uses: actions/configure-pages@v5
       - id: deployment
         uses: actions/deploy-pages@v4
         with:
           artifact_name: ${{ needs.prepare-apt.outputs.pages_artifact }}
       - name: Publish archived packages
+        if: "!contains(github.ref_name, '-rc.')"
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
