@@ -18,8 +18,9 @@ gpg --batch --passphrase '' --quick-generate-key 'MicroDuck install test' ed2551
 (cd "$work/repo" && dpkg-scanpackages --multiversion . /dev/null > Packages &&
     apt-ftparchive release . > Release && gpg --batch --clearsign -o InRelease Release)
 tar --numeric-owner --xattrs --xattrs-include='*' --acls -xJpf "$rootfs" -C "$work/root"
-gpg --batch --export > "$work/root/usr/share/keyrings/microduck-test.gpg"
-echo 'deb [signed-by=/usr/share/keyrings/microduck-test.gpg] copy:/mnt/microduck-debs ./' > "$work/root/etc/apt/sources.list.d/microduck-test.list"
+install -d "$work/root/etc/apt/keyrings"
+gpg --batch --export > "$work/root/etc/apt/keyrings/microduck.gpg"
+echo 'deb [signed-by=/etc/apt/keyrings/microduck.gpg] copy:/mnt/microduck-debs ./' > "$work/root/etc/apt/sources.list.d/microduck.list"
 install -m 0644 tools/ci/daemon-test.py "$work/root/var/tmp/microduck-daemon-test.py"
 systemd-nspawn -q --console=pipe --register=no -D "$work/root" --bind="$work/repo:/mnt/microduck-debs" \
     --setenv=DEBIAN_FRONTEND=noninteractive /bin/bash -se -- "$new" "$old" <<'TEST'
@@ -27,13 +28,17 @@ set -euo pipefail
 new=$1 old=$2
 export LC_ALL=C
 apt-get update --error-on=any
-apt-get install -y --no-install-recommends "microduck-zero3w-full=$new" "libmicroduck-dev=$new" microduck-speech-runtime-dev
+# A PR built from an unchanged changelog can sort below the stable release.
+printf 'Package: src:microduck\nPin: version %s\nPin-Priority: 1001\n' "$new" > /tmp/microduck-ci.pref
+apt-get -o Dir::Etc::preferences=/tmp/microduck-ci.pref install -y --no-install-recommends \
+    "microduck-zero3w-full=$new" "libmicroduck-dev=$new" microduck-speech-runtime-dev
 test "$(systemctl --root=/ get-default)" = multi-user.target
 overlay=/boot/dtbo/rk3568-uart3-m0.dtbo
 custom=/boot/dtbo/microduck-audio.dtbo
 test -f "$overlay"
 test "$(systemctl --root=/ is-enabled microduck-control.service)" = disabled
 test -f /var/lib/microduck/control/joints.conf
+echo '# local calibration' >> /var/lib/microduck/control/joints.conf
 install_version() {
     local v=$1 name deb
     shift
@@ -48,7 +53,7 @@ install_version() {
         test "$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$name")" = "installed $v"
     done
 }
-install_version "$old"
+if [ "$new" != "$old" ]; then install_version "$old"; fi
 systemctl --root=/ set-default graphical.target
 mv "$overlay" "$overlay.disabled"
 mv "$custom" "$custom.disabled"
@@ -57,7 +62,7 @@ sed -i 's/ttyFIQ0,115200n8/ttyFIQ0,1500000n8/g' /etc/kernel/cmdline
 sed -i 's/^fps=.*/fps=17/' /etc/microduck/cam.conf
 sha256sum /etc/kernel/cmdline /etc/microduck/cam.conf > /tmp/microduck-test.sha256
 install_version "$new"
-echo '# local calibration' >> /var/lib/microduck/control/joints.conf
+grep -Fx '# local calibration' /var/lib/microduck/control/joints.conf
 install_version "$new" --reinstall
 grep -Fx '# local calibration' /var/lib/microduck/control/joints.conf
 test "$(systemctl --root=/ is-enabled microduck-control.service)" = disabled
@@ -85,12 +90,16 @@ for group in video render dialout input audio gpio spi spidev; do
     [[ " $groups " == *" $group "* ]] || { echo "missing group: $group" >&2; exit 1; }
 done
 test -x /usr/bin/microduck-selftest
+PYTHONPYCACHEPREFIX=/tmp/microduck-pycache python3 -m py_compile /usr/bin/microduck-selftest
+runuser -u microduck -- python3 -c 'import runpy; assert runpy.run_path("/usr/bin/microduck-selftest")["apt_source"]()'
 test "$(microduck-asr-model | wc -l)" -eq 6
 test -r /etc/microduck/secrets.env.example
 test -r /etc/microduck/gamepad.conf.example
 grep -Fx 'RuntimeWatchdogSec=30s' /usr/lib/systemd/system.conf.d/50-microduck-watchdog.conf
-grep -Fx 'SystemMaxUse=256M' /usr/lib/systemd/journald.conf.d/50-microduck-limits.conf
-grep -Fx 'RuntimeMaxUse=32M' /usr/lib/systemd/journald.conf.d/50-microduck-limits.conf
+journal=/usr/lib/systemd/journald.conf.d/50-microduck-limits.conf
+grep -Fx 'Storage=persistent' "$journal"
+grep -Fx 'SystemMaxUse=200M' "$journal"
+grep -Fx 'RuntimeMaxUse=64M' "$journal"
 
 # nspawn command mode does not run systemd's RuntimeDirectory setup.
 install -d -m 0750 -o microduck -g microduck /run/microduck/{cam,imu,view}

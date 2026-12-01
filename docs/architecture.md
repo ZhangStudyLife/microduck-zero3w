@@ -2,7 +2,7 @@
 
 ## 进程与 IPC
 
-公共 C++17 头位于 `libs/*/include/microduck`。应用包含 `microduck/ipc/paths.hpp`，摄像头的 memfd 布局和帧标志定义在同目录的 `cam_ipc.hpp`。CMake 从路径头生成两个 Python 客户端的 socket 地址。每个守护进程都由独立 systemd unit 启动。
+公共 C++17 头位于 `libs/*/include/microduck`。应用包含 `microduck/ipc/paths.hpp`，摄像头的 memfd 布局和帧标志定义在同目录的 `cam_ipc.hpp`。CMake 从路径头生成 Python 工具使用的 socket 地址。六个守护进程各有独立的 systemd unit，前五个默认启动，舵机服务由管理员手动启用。
 
 | 服务 | 数据来源与职责 | /run/microduck/ 下的接口 |
 | --- | --- | --- |
@@ -25,6 +25,7 @@
 | /etc/microduck/gamepad.conf | 一行 address=蓝牙地址，重启服务生效 |
 | /etc/microduck/voice.conf | 原有扁平 JSON，默认英文 INT8 唤醒与豆包 2.0 复核 |
 | /etc/microduck/secrets.env | 管理员提供、root:root 0600，由 microduck-voice.service 读取 |
+| /var/lib/microduck/control/joints.conf | robotd 使用的每机关节标定，升级和重装保留 |
 | /usr/share/microduck/models/voice | 英文、双语 Zipformer 和 TCN 唤醒资源 |
 | /usr/share/microduck/models/asr | Silero VAD 和所选本地识别引擎的 profile 子目录 |
 
@@ -37,7 +38,7 @@ BSP 将三个自定义 DTBO 安装到 /boot/dtbo。首次安装启用五个官�
 | microduck-bsp-zero3w | DTBO、Radxa 服务 drop-in、硬件脚本、udev 和系统用户 |
 | libmicroduck0 | S288、AT32 IMU、音频、豆包和通用 ASR 的版本化共享库 |
 | libmicroduck-dev | 公共头、链接器名称与 MicroDuck CMake package |
-| microduck-tools | s288ctl、at32-imuctl、micctl、speakerctl、doubao-asrctl、asrctl |
+| microduck-tools | s288ctl、at32-imuctl、micctl、speakerctl、doubao-asrctl、asrctl、板端验收命令 microduck-selftest 和离线模型工具 microduck-asr-model |
 | microduck-cam、microduck-imu、microduck-gamepad、microduck-voice、microduck-view | 各自的守护进程、unit 和所需资源；camctl、gamepadctl、fridayctl 随所属服务安装 |
 | microduck-control | robotd、robotctl、手动启用的 unit 和关节模板 |
 | microduck-zero3w-full | BSP、运行库、工具和全部应用的元包 |
@@ -57,7 +58,7 @@ Sherpa-ONNX、ONNX Runtime、匹配头文件、模型权重通过三个独立包
 
 1. 在 Debian Bookworm arm64 构建机配置 Debian 和 Radxa 软件源，安装 curl、python3、dpkg-dev、binutils、patchelf 和 rknpu2-rk356x。
 2. 运行以下两个脚本下载并校验锁定输入，在同一输出目录生成 runtime、runtime-dev 和 models。模型包包含 KWS、Silero VAD 和三个自定义唤醒词文本；使用本地 ASR profile 时另行配置其声学模型和 tokens.txt。
-3. 安装 runtime 和 runtime-dev 及主包构建依赖，再构建十个主包。部署时将主包、runtime 和 models 放入同一 APT 源。
+3. 安装 runtime 和 runtime-dev 及主包构建依赖，再构建十一个主包。部署时将主包、runtime 和 models 放入同一 APT 源。
 
 ```sh
 packaging/speech-runtime/build-deb.sh /srv/microduck/debs
@@ -75,7 +76,7 @@ cmake --build build
 DESTDIR="$PWD/build/stage" cmake --install build
 ```
 
-MICRODUCK_BUILD_BSP、CAM、IMU、GAMEPAD、VOICE、VIEW、TOOLS 使用相同的 MICRODUCK_BUILD_ 前缀，默认开启。开启 VOICE 或 LOCAL_ASR 都会构建 microduck_asr 和开发头，TOOLS 控制 asrctl。fridayd 直接链接 microduck_asr。VOICE 和 LOCAL_ASR 均关闭可省去语音 SDK 依赖。语音构建默认使用 pkg-config，也可指定 MICRODUCK_SPEECH_RUNTIME_DIR。
+`MICRODUCK_BUILD_*` 下的 BSP、CAM、IMU、GAMEPAD、VOICE、VIEW、CONTROL、TOOLS 开关默认开启。开启 VOICE 或 LOCAL_ASR 都会构建 microduck_asr 和开发头，TOOLS 控制 asrctl。fridayd 直接链接 microduck_asr。VOICE 和 LOCAL_ASR 均关闭可省去语音 SDK 依赖。语音构建默认使用 pkg-config，也可指定 MICRODUCK_SPEECH_RUNTIME_DIR。
 
 ## APT 包源
 
@@ -109,6 +110,17 @@ sudo apt-get -t testing install microduck-zero3w-full
 - `main`、PR、手动运行和候选标签触发 ARM64 构建。`packages` 在 GitHub 托管的 `ubuntu-24.04-arm` 上使用 `debian:bookworm` 容器。容器校验 Radxa keyring 包的 SHA-256，启用 `bookworm` 和 `rk3566-bookworm` 两个签名源获取 RKNN 和 MPP 依赖。
 - PR 包带 `~pr` 后缀，手动构建只上传产物。CI 运行 clang-tidy、ASan/UBSan CTest、核心代码覆盖率和 Lintian。`install-test` 在锁定的 Radxa Bookworm 根文件系统中做安装、降级、升级和真实守护进程测试，使用临时签名源演练晋级，最后将验过的 Debian 包及源码提交上传为 `microduck-bookworm-debs`。
 - 镜像工作流手动选择成功的包构建编号。例如 `gh workflow run build-image.yml -f package_run=编号 -f route=official-b1`。官方 Bookworm 路线使用 GitHub 托管 ARM64，复用该次构建的包和源码，检查成品磁盘的 GPT、启动 UUID、包版本及服务启用状态。产物包含 `.img.xz` 和 `SHA256SUMS`，镜像预置签名稳定源。rsdk CLI 路线使用已配置 rsdk 的自托管 `microduck-image` ARM64 runner。
-- 板端验收顺序为安装元包、重启、核对八个 overlay 与串口、检查五个 unit，再测试手柄输入/振动、IMU 高速流、摄像头推流/保存、语音唤醒和 ASR 切换、网页资源与控制接口。配置密钥和实际识别模型后验证云端及本地识别。
+- 板端安装元包并重启后运行 `microduck-selftest`。它检查五个自启服务和舵机 unit 的安装状态，舵机启用时还检查其运行状态和 socket。实机验收再测试手柄输入/振动、IMU 高速流、摄像头推流/保存、语音唤醒和 ASR 切换、网页资源与控制接口。
 
 [Radxa rsdk-b1 发行页](https://github.com/radxa-build/radxa-zero3/releases/tag/rsdk-b1) · [rsdk 构建说明](https://radxaos-sdk.github.io/rsdk/cmd/rsdk-build.html)
+
+## 新增模块开发规范
+
+1. 在顶层 `CMakeLists.txt` 接入模块目录。可选守护进程沿用 `MICRODUCK_BUILD_*` 开关，例如 `MICRODUCK_BUILD_CONTROL` 控制 `robotd` 的构建。
+2. 公共库使用 `microduck_library` 导出 `microduck::<名称>`，公共头放在 `include/microduck/`。
+   版本化共享库归入 `libmicroduck0`，头文件、链接名和 CMake 导出目标归入 `libmicroduck-dev`。
+3. 守护进程在 `debian/control` 声明分包、依赖和元包关系，用对应 `.install` 收集文件。
+   unit 以 `microduck:microduck` 运行，设置 `NoNewPrivileges=yes`、`RuntimeDirectoryMode=0750` 和 `UMask=0007`。socket 路径统一放入 `ipc/paths.hpp`。
+4. 在 `tests/CMakeLists.txt` 用 `add_test` 注册 CTest，新测试程序加入 `host-tests`。串流协议应覆盖合法帧、异常帧和重新同步。
+5. 更新 `tools/ci/install-test.sh` 的包和 unit 清单，涉及 IPC 时补充已安装 daemon 的集成断言。
+   在 `tools/board/selftest.py` 登记服务和 socket。自启服务始终必检，手动服务按 `microduck-control` 的约定检查安装状态，启用后检查进程和 socket，默认禁用时显示 `SKIP`。离线验收使用 `microduck-selftest --offline`。

@@ -6,7 +6,9 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 from email.parser import Parser
+from http.client import IncompleteRead
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
@@ -35,9 +37,22 @@ def sha256(path):
 
 
 def fetch(url, name, directory):
-    with urlopen(f"{url.rstrip('/')}/{quote(name)}", timeout=90) as source:
-        with (directory / name).open("wb") as target:
-            shutil.copyfileobj(source, target)
+    for attempt in range(3):
+        try:
+            with urlopen(f"{url.rstrip('/')}/{quote(name)}", timeout=90) as source:
+                with (directory / name).open("wb") as target:
+                    shutil.copyfileobj(source, target)
+                    length = source.headers.get("Content-Length")
+                    if length is not None and target.tell() != int(length):
+                        raise IncompleteRead(b"")
+            return
+        except HTTPError as error:
+            if attempt == 2 or (error.code not in (408, 429) and error.code < 500):
+                raise
+        except (URLError, TimeoutError, ConnectionError, IncompleteRead) as error:
+            if attempt == 2 or isinstance(getattr(error, "reason", None), FileNotFoundError):
+                raise
+        time.sleep(attempt + 1)
 
 
 def verify_signature(directory, key):

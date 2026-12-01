@@ -116,15 +116,28 @@ static void imu_serial() {
     assert(imu.open(pty.path));
     const std::array<uint8_t, 28> good{0xa5,0x5a,1,18,17,0,0,0,0xd2,4,0,0,1,1,0,0,
         0xc0,0x3f,0,0,0,0xc0,0,0,0x40,0x40,9,0x1d};
-    auto bad = good;
-    bad.back() ^= 1;
-    assert(write(pty.master, bad.data(), bad.size()) == sizeof(bad));
-    assert(write(pty.master, good.data(), 7) == 7);
-    At32ImuState state{};
-    assert(!imu.read(state, 20) && errno == ETIMEDOUT && !state.valid());
-    assert(write(pty.master, good.data() + 7, good.size() - 7) == sizeof(good) - 7);
-    assert(imu.read(state, 200) && state.valid() && state.seq == 17 && state.time_us == 1234);
-    assert((state.euler_deg == std::array<float, 3>{1.5f, -2.0f, 3.0f}));
+    // CRC-16/CCITT wire values for each payload, including the malformed ones.
+    auto reject_then_recover = [&](uint8_t length, uint8_t mask, uint16_t crc) {
+        std::vector<uint8_t> frame(good.begin(), good.end() - 2);
+        frame[3] = length;
+        frame[13] = mask;
+        frame.resize(8 + length);
+        frame.push_back(static_cast<uint8_t>(crc));
+        frame.push_back(static_cast<uint8_t>(crc >> 8));
+        frame.insert(frame.end(), good.begin(), good.begin() + 7);
+        assert(write(pty.master, frame.data(), frame.size()) == static_cast<ssize_t>(frame.size()));
+        At32ImuState state{};
+        assert(!imu.read(state, 20) && errno == ETIMEDOUT && !state.valid());
+        assert(write(pty.master, good.data() + 7, good.size() - 7) == sizeof(good) - 7);
+        assert(imu.read(state, 200) && state.valid() && state.seq == 17 && state.time_us == 1234);
+        assert((state.euler_deg == std::array<float, 3>{1.5f, -2.0f, 3.0f}));
+    };
+    reject_then_recover(18, 1, 0x1c09); // Wrong CRC.
+    reject_then_recover(5, 1, 0xdf5a);  // Missing mask.
+    reject_then_recover(17, 1, 0xdde0); // Truncated Euler group.
+    reject_then_recover(19, 1, 0xfd9f); // Extra byte after the group.
+    reject_then_recover(6, 0x00, 0x1868);
+    reject_then_recover(6, 0x10, 0x0a59);
 }
 
 static constexpr uint8_t command[20]{0xfe,0xee,0x92,0,0,1,0,0,0,0,0,0,0,0,0,0,0xda,0x77,0x86,0xb1};

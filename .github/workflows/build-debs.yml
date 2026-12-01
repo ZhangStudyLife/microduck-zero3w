@@ -11,8 +11,9 @@ permissions:
 env:
   APT_URL: https://zhangstudylife.github.io/microduck-zero3w
 concurrency:
-  group: ${{ github.event_name == 'push' && github.ref_type == 'tag' && 'pages' || format('debs-{0}', github.run_id) }}
-  cancel-in-progress: false
+  group: ${{ github.ref_type == 'tag' && 'pages' || format('{0}-{1}', github.workflow, github.ref) }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+  queue: ${{ github.ref_type == 'tag' && 'max' || 'single' }}
 
 jobs:
   lint:
@@ -49,7 +50,7 @@ jobs:
           apt-get update
           apt-get install -y --no-install-recommends ca-certificates curl python3 build-essential dpkg-dev binutils patchelf clang-tidy gcovr
           keyring=/tmp/radxa-archive-keyring_0.2.2_all.deb
-          curl -fsSL https://radxa-repo.github.io/bookworm/pool/main/r/radxa-archive-keyring/radxa-archive-keyring_0.2.2_all.deb -o "$keyring"
+          curl -fsSL --retry 2 --retry-all-errors https://radxa-repo.github.io/bookworm/pool/main/r/radxa-archive-keyring/radxa-archive-keyring_0.2.2_all.deb -o "$keyring"
           printf '%s  %s\n' 3e3bb3d3150cf1dfa6c050d0c135f6a7f298b7638ff7e656fda711ababdb8a57 "$keyring" | sha256sum -c -
           dpkg -i "$keyring"
           rm "$keyring"
@@ -74,9 +75,15 @@ jobs:
           fi
           sed -i "1s/($version)/($build_version)/" debian/changelog
 
+      - uses: actions/cache@v4
+        with:
+          path: src/out/locked-downloads
+          key: speech-inputs-${{ hashFiles('src/packaging/speech-runtime/runtime.lock', 'src/packaging/voice-models/manifest.json') }}
+
       - name: Build locked speech packages and install build dependencies
         run: |
           set -eu
+          export MICRODUCK_DOWNLOAD_CACHE="$PWD/out/locked-downloads"
           mkdir -p out/debs
           packaging/speech-runtime/build-deb.sh out/debs
           packaging/voice-models/build-deb.sh out/debs
