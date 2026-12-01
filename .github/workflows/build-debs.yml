@@ -13,6 +13,18 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check shell scripts and compile Python entry points
+        run: |
+          {
+            git ls-files -z '*.sh' 'debian/*.post*'
+            git grep -Ilz -E '^#!.*(ba|da|k|z)?sh([[:space:]]|$)' --
+          } | sort -zu | xargs -0 -r shellcheck -x
+          git ls-files -z '*.py' daemons/cam/camctl daemons/gamepad/gamepadctl | xargs -0 -r python3 -m py_compile
+
   packages:
     runs-on: ubuntu-24.04-arm
     container:
@@ -31,7 +43,7 @@ jobs:
         run: |
           set -eu
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl python3 build-essential dpkg-dev binutils patchelf
+          apt-get install -y --no-install-recommends ca-certificates curl python3 build-essential dpkg-dev binutils patchelf clang-tidy gcovr
           keyring=/tmp/radxa-archive-keyring_0.2.2_all.deb
           curl -fsSL https://radxa-repo.github.io/bookworm/pool/main/r/radxa-archive-keyring/radxa-archive-keyring_0.2.2_all.deb -o "$keyring"
           printf '%s  %s\n' 3e3bb3d3150cf1dfa6c050d0c135f6a7f298b7638ff7e656fda711ababdb8a57 "$keyring" | sha256sum -c -
@@ -66,15 +78,32 @@ jobs:
           apt-get install -y --no-install-recommends ./out/debs/microduck-speech-runtime_*.deb ./out/debs/microduck-speech-runtime-dev_*.deb
           apt-get build-dep -y --no-install-recommends .
 
-      - name: CTest with AddressSanitizer and UndefinedBehaviorSanitizer
+      - name: Strict diagnostic build and sanitized CTest
         env:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: |
           set -eu
-          cmake -S . -B /tmp/microduck-sanitized -DCMAKE_BUILD_TYPE=Debug \
-            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
-          cmake --build /tmp/microduck-sanitized --target microduck-regression -j2
-          ctest --test-dir /tmp/microduck-sanitized --output-on-failure --no-tests=error
+          cmake -S . -B /tmp/microduck-sanitized -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_CXX_FLAGS="-Wall -Wextra -Wformat=2 -Werror -fsanitize=address,undefined -fno-omit-frame-pointer"
+          cmake --build /tmp/microduck-sanitized -j2
+          ctest --test-dir /tmp/microduck-sanitized -j2 --output-on-failure --no-tests=error
+
+      - name: Analyze project C++ with clang-tidy
+        run: run-clang-tidy -p /tmp/microduck-sanitized -j 2 -quiet
+
+      - name: Measure core line coverage
+        run: |
+          set -eu
+          build=/tmp/microduck-coverage
+          cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Debug -DCMAKE_CXX_FLAGS=--coverage
+          cmake --build "$build" --target host-tests microduck_asr -j2
+          ctest --test-dir "$build" --output-on-failure --no-tests=error
+          gcovr --root . "$build" \
+            --filter 'libs/(s288|at32_imu|speech)/' --filter 'libs/ipc/include/' \
+            --filter 'daemons/(cam/src/settings.hpp|gamepad/src/controls.hpp|voice/src/ipc.cpp)' \
+            --output /tmp/core-coverage.txt
+          cat /tmp/core-coverage.txt
+          { echo '### Core line coverage'; echo '~~~text'; cat /tmp/core-coverage.txt; echo '~~~'; } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Build native Debian packages
         run: |
@@ -124,7 +153,7 @@ jobs:
         run: |
           set -eu
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends systemd-container dpkg-dev
+          sudo apt-get install -y --no-install-recommends systemd-container dpkg-dev apt-utils gnupg
           mkdir -p out/base
           read -r digest url < <(awk '/\.rootfs\.tar\.xz$/{print;exit}' image/base.lock)
           base=out/base/${url##*/}
@@ -139,7 +168,7 @@ jobs:
           if-no-files-found: error
 
   prepare-apt:
-    needs: install-test
+    needs: [lint, install-test]
     if: github.event_name == 'push' && github.ref_type == 'tag'
     runs-on: ubuntu-24.04
     permissions:

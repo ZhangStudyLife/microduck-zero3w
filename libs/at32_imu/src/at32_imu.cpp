@@ -90,7 +90,7 @@ bool decode(const Byte* frame, At32ImuState& state) {
         sample.euler_deg.data(), sample.quaternion.data(),
         sample.raw.data(), sample.filtered.data()
     };
-    constexpr int sizes[] = {3, 4, 6, 6};
+    constexpr std::ptrdiff_t sizes[] = {3, 4, 6, 6};
     const Byte* cursor = payload + 6;
     const Byte* end = payload + frame[3];
     for (int group = 0; group < 4; ++group) {
@@ -297,7 +297,7 @@ int At32Imu::query(At32ImuStatus& status) {
     const int result = command(0x01, nullptr, 0, data, sizeof(data));
     if (result != 0) return result;
 
-    const auto word = [&](int i) { return u32(data + 4 * i); };
+    const auto word = [&](std::size_t i) { return u32(data + 4 * i); };
     if (word(0) != 1) {
         errno = EPROTO;
         return -1;
@@ -340,7 +340,7 @@ int At32Imu::diagnose(At32ImuDiagnostic& diagnostic) {
     const int result = command(0x08, nullptr, 0, data, sizeof(data));
     if (result != 0) return result;
 
-    const auto word = [&](int i) { return u32(data + 4 * i); };
+    const auto word = [&](std::size_t i) { return u32(data + 4 * i); };
     if (word(0) != 1) {
         errno = EPROTO;
         return -1;

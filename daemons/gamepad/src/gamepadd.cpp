@@ -1,10 +1,13 @@
+#include "controls.hpp"
 #include <microduck/ipc/paths.hpp>
+#include <microduck/ipc/unix_address.hpp>
 #include <fstream>
 #include <algorithm>
 #include <array>
 #include <cerrno>
 #include <charconv>
 #include <cstddef>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -81,18 +84,6 @@ struct Controls {
     unsigned buttons = 0;
 };
 
-struct AxisScale {
-    double center;
-    double negative;
-    double positive;
-
-    double normalize(int value) const {
-        const double offset = value - center;
-        return std::clamp(offset * (offset < 0.0 ? negative : positive),
-                          negative == 0.0 ? 0.0 : -1.0, 1.0);
-    }
-};
-
 int check(int result, const char* operation) {
     if (result < 0) {
         throw std::system_error(-result, std::generic_category(), operation);
@@ -111,44 +102,15 @@ uint64_t monotonic_ns() {
 }
 
 int bind_socket(int type, const char* path) {
-    const int fd = check_fd(socket(AF_UNIX, type | SOCK_NONBLOCK | SOCK_CLOEXEC, 0), "socket");
     sockaddr_un local{};
-    local.sun_family = AF_UNIX;
-    std::strcpy(local.sun_path, path);
+    if (!unix_address(local, path)) return check(-errno, path);
+    const int fd = check_fd(socket(AF_UNIX, type | SOCK_NONBLOCK | SOCK_CLOEXEC, 0), "socket");
     if (bind(fd, reinterpret_cast<sockaddr*>(&local), sizeof(local)) < 0) {
         const int error = errno;
         close(fd);
         return check(-error, path);
     }
     return fd;
-}
-
-struct Rumble {
-    std::array<int, 4> motors{};
-    int duration = 0;
-};
-
-bool parse_rumble(std::string_view request, Rumble& effect) {
-    constexpr std::string_view command = "rumble ";
-    if (request.substr(0, command.size()) != command) {
-        return false;
-    }
-    request.remove_prefix(command.size());
-    for (int& strength : effect.motors) {
-        const char* end = request.data() + request.size();
-        const auto result = std::from_chars(request.data(), end, strength);
-        if (result.ec != std::errc{} || strength < 0 || strength > 100
-            || result.ptr == end || *result.ptr != ' ') {
-            return false;
-        }
-        request.remove_prefix(result.ptr - request.data() + 1);
-    }
-    const char* end = request.data() + request.size();
-    const auto result = std::from_chars(request.data(), end, effect.duration);
-    return result.ec == std::errc{} && result.ptr == end && effect.duration >= 0
-           && effect.duration <= 2550 && effect.duration % 10 == 0
-           && (effect.duration != 0 || std::all_of(effect.motors.begin(), effect.motors.end(),
-                                                  [](int value) { return value == 0; }));
 }
 
 int write_rumble(int fd, const Rumble& effect) {
@@ -435,7 +397,7 @@ void Gamepad::receive_control() {
         if (result == 0) {
             if (grips_requested) {
                 // 到时再发一次零强度，避免蓝牙档固件忽略 Output Report 的持续时长。
-                sd_event_source_set_time_relative(rumble_timer, effect.duration * 1000);
+                sd_event_source_set_time_relative(rumble_timer, uint64_t(effect.duration) * 1000);
                 sd_event_source_set_enabled(rumble_timer, SD_EVENT_ONESHOT);
             } else {
                 sd_event_source_set_enabled(rumble_timer, SD_EVENT_OFF);
@@ -638,7 +600,7 @@ bool Gamepad::open_input(const char* path) {
         if (i < scales.size()) {
             const double span = static_cast<double>(bounds->maximum) - bounds->minimum;
             const bool trigger = i >= 4;
-            const double center = bounds->minimum + (trigger ? 0.0 : (static_cast<int64_t>(span) + 1) / 2);
+            const double center = bounds->minimum + (trigger ? 0.0 : std::ceil(span / 2.0));
             if (center == bounds->maximum) {
                 close_input();
                 return false;

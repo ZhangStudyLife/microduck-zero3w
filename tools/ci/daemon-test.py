@@ -1,0 +1,247 @@
+"""Exercise the three installed daemons as their service user in the Radxa rootfs."""
+import binascii
+from contextlib import ExitStack
+import json
+import os
+from pathlib import Path
+import pwd
+import select
+import socket
+import struct
+import subprocess
+import tempfile
+import threading
+import time
+import tty
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+BASE = "http://127.0.0.1:8080"
+DAEMONS = Path("/usr/libexec/microduck")
+
+
+def start(stack, name, *args):
+    process = subprocess.Popen([DAEMONS / name, *args])
+    stack.callback(stop, process)
+    return process
+
+
+def stop(process):
+    if process.poll() is None:
+        process.kill()
+    process.wait(timeout=3)
+
+
+def seqpacket(module, channel):
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    client.settimeout(5)
+    client.connect(f"/run/microduck/{module}/{channel}.sock")
+    return client
+
+
+def wait_for_open(module):
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            with seqpacket(module, "state"):
+                return
+        except (FileNotFoundError, ConnectionRefusedError):
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.025)
+
+
+def camctl(*args, error=None):
+    p = subprocess.run(["/usr/bin/camctl", *args], text=True, capture_output=True, timeout=6)
+    if error:
+        assert p.returncode and error in p.stderr, (p.stdout, p.stderr)
+    else:
+        p.check_returncode()
+    return p.stdout
+
+
+def check_camera(tmp):
+    assert json.loads(camctl("status", "--json"))["fps"] == 17
+    camctl("set", "--fps", "19")
+    camctl("set", "--fps", "31", error="arguments")
+    camctl("save")
+    assert "fps=19" in Path("/etc/microduck/cam.conf").read_text().splitlines()
+    camctl("snap", str(tmp / "image"), error="camctl:")
+    status = json.loads(camctl("status", "--json"))
+    assert status["state"] == "offline" and status["error"] != "-" and status["fps"] == 19, status
+    assert not (tmp / "image").exists()
+    # Each valid update publishes a state packet; this subscriber stops reading after its first.
+    with seqpacket("cam", "state") as slow, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as ctl:
+        assert json.loads(slow.recv(4096))["fps"] == 19
+        ctl.settimeout(2)
+        ctl.bind("")
+        ctl.connect("/run/microduck/cam/control.sock")
+        poller = select.poll()
+        poller.register(slow, select.POLLHUP)
+        for _ in range(128):
+            ctl.send(b"set fps=19")
+            assert json.loads(ctl.recv(4096))["ok"]
+            if poller.poll(0):
+                break
+        else:
+            raise AssertionError("slow camera state subscriber stayed connected")
+        while slow.recv(4096):
+            pass
+    assert json.loads(camctl("status", "--json"))["state"] == "idle"
+    print("camctl status, set, save, invalid setting, missing sensor and slow subscriber passed", flush=True)
+
+
+def frame(kind, seq, payload):
+    body = struct.pack("<BBI", kind, len(payload), seq) + payload
+    return b"\xa5\x5a" + body + struct.pack("<H", binascii.crc_hqx(body, 0xffff))
+
+
+def pose(seq):
+    return frame(1, seq, struct.pack("<IBB3f", seq * 1000, 1, 1, 1.5, -2, 3))
+
+
+class SerialPeer:
+    """The only MCU command needed for streaming is the status query."""
+    def __init__(self, path):
+        self.master, self.slave = os.openpty()
+        tty.setraw(self.slave)
+        path.unlink(missing_ok=True)
+        path.symlink_to(os.ttyname(self.slave))
+        self.done = threading.Event()
+        self.worker = threading.Thread(target=self.answer_queries)
+        self.worker.start()
+
+    def answer_queries(self):
+        pending = b""
+        while not self.done.is_set():
+            if not select.select([self.master], [], [], 0.025)[0]:
+                continue
+            pending += os.read(self.master, 4096)
+            while len(pending) >= 4 and len(pending) >= 10 + pending[3]:
+                size = 10 + pending[3]
+                request, pending = pending[:size], pending[size:]
+                seq, = struct.unpack_from("<I", request, 4)
+                assert request == frame(0x10, seq, b"\x01"), request.hex()
+                status = struct.pack("<4I", 1, 2000000, 1000, 1) + bytes(116)
+                os.write(self.master, frame(0x11, seq, b"\x01\x00" + status))
+
+    def close(self):
+        self.done.set()
+        self.worker.join()
+        os.close(self.master)
+        os.close(self.slave)
+
+
+def state_until(sock, predicate, timeout=7):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        status = json.loads(sock.recv(4096))
+        if predicate(status):
+            return status
+    raise AssertionError(status)
+
+
+def check_imu(peer):
+    with seqpacket("imu", "state") as regular, seqpacket("imu", "state-1khz") as fast:
+        status = state_until(regular, lambda s: s["online"])
+        assert status["status"]["rate"] == 1000
+        bad = bytearray(pose(999))
+        bad[-1] ^= 1
+        os.write(peer.master, bad)
+        begin = time.monotonic()
+        previous_stamp = 0
+        snapshots = []
+        for seq in range(1, 241):
+            wire = pose(seq)
+            os.write(peer.master, wire)
+            packet = fast.recv(512)
+            stamp, = struct.unpack_from("<Q", packet)
+            assert packet[8:] == wire and stamp > previous_stamp, (seq, packet.hex())
+            previous_stamp = stamp
+            while select.select([regular], [], [], 0)[0]:
+                state = json.loads(regular.recv(4096))
+                if state["valid"]:
+                    assert state["euler"] == [1.5, -2, 3] and 0 < state["seq"] <= seq
+                    snapshots.append(state["seq"])
+            time.sleep(max(0, begin + seq / 1000 - time.monotonic()))
+        elapsed = time.monotonic() - begin
+        assert len(set(snapshots)) >= 4 and 30 <= len(snapshots) / elapsed <= 70, (snapshots, elapsed)
+        print(f"IMU accepted 240 ordered fast packets, rejected bad CRC, "
+              f"state {len(snapshots)/elapsed:.1f} Hz", flush=True)
+
+
+def event_until(stream, predicate):
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        line = stream.readline()
+        assert line, "SSE closed during daemon restart"
+        if line.startswith(b"data: "):
+            status = json.loads(line[6:])
+            if predicate(status):
+                return status
+    raise AssertionError(status)
+
+
+def check_http():
+    for path in ("/", "/static/view.css", "/static/view.js", "/static/scene.js"):
+        with urlopen(BASE + path, timeout=3) as reply:
+            assert reply.status == 200 and reply.read(1)
+    for origin, body, expected in (("http://other.invalid", b'{"fps":19}', 403), (BASE, b"{", 400)):
+        req = Request(BASE + "/api/cam/set", body, {"Origin": origin, "Content-Type": "application/json"})
+        try:
+            urlopen(req, timeout=3).close()
+        except HTTPError as err:
+            assert err.code == expected and not json.load(err)["ok"]
+        else:
+            raise AssertionError(f"expected HTTP {expected}")
+
+
+def main():
+    assert pwd.getpwuid(os.getuid()).pw_name == "microduck"
+    os.umask(0o007)
+    with tempfile.TemporaryDirectory() as dirname, ExitStack() as stack:
+        tmp = Path(dirname)
+        device = tmp / "mcu"
+        peer = SerialPeer(device)
+        try:
+            cam = start(stack, "camd")
+            imu = start(stack, "at32-imud", device)
+            view = start(stack, "microduck-view")
+            wait_for_open("cam")
+            wait_for_open("imu")
+            check_camera(tmp)
+            check_imu(peer)
+            check_http()
+            with seqpacket("imu", "state") as state:
+                peer.close()
+                peer = None
+                state_until(state, lambda s: not s["online"] and not s["valid"])
+                time.sleep(2.6)
+                state_until(state, lambda s: not s["online"] and not s["valid"])
+                peer = SerialPeer(device)
+                state_until(state, lambda s: s["online"])
+                os.write(peer.master, pose(500))
+                state_until(state, lambda s: s["valid"] and s["seq"] == 500)
+            with urlopen(BASE + "/api/events?module=cam", timeout=8) as cam_events, \
+                 urlopen(BASE + "/api/events?module=imu", timeout=8) as imu_events:
+                event_until(cam_events, lambda s: s["online"])
+                event_until(imu_events, lambda s: s["online"])
+                stop(cam)
+                stop(imu)
+                for stream in (cam_events, imu_events):
+                    event_until(stream, lambda s: not s["online"] and s.get("state") == "unavailable")
+                cam = start(stack, "camd")
+                imu = start(stack, "at32-imud", device)
+                assert event_until(cam_events, lambda s: s["online"])["fps"] == 19
+                event_until(imu_events, lambda s: s["online"])
+                os.write(peer.master, pose(501))
+                event_until(imu_events, lambda s: s.get("valid") and s["seq"] == 501)
+                assert all(proc.poll() is None for proc in (view, cam, imu))
+            print("PTY reconnect, HTTP 200/403/400 and same-connection SSE restart recovery passed", flush=True)
+        finally:
+            if peer:
+                peer.close()
+
+
+if __name__ == "__main__":
+    main()

@@ -2,6 +2,7 @@
 set -eu
 
 here=$(dirname "$(realpath "$0")")
+# shellcheck source=image/rsdk/rsdk.lock
 . "$here/rsdk.lock"
 debs=$(realpath "${1:?usage: build.sh DEBS_DIR OUTPUT_DIR}")
 out=$(realpath -m "${2:?missing output directory}")

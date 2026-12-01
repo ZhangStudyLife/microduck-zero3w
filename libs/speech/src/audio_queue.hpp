@@ -7,7 +7,7 @@
 #include <utility>
 
 namespace microduck::speech {
-inline constexpr std::size_t max_audio_frames = 16000 * 15;
+inline constexpr std::size_t max_audio_frames = 16000UL * 15;
 
 // Called under the transport mutex. A packet stays charged until its write completes.
 class AudioSendQueue {
