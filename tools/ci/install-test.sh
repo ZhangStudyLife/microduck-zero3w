@@ -112,7 +112,7 @@ bash -c '
         COMP_CWORD=$((${#COMP_WORDS[@]} - 1))
         COMPREPLY=()
         "$fn"
-        printf "%s\n" "${COMPREPLY[@]}" | grep -Fxq "$expected"
+        printf "%s\n" "${COMPREPLY[@]}" | grep -Fxq -- "$expected"
     }
     check_comp gamepadctl status gamepadctl sta
     check_comp gamepadctl --re-pair gamepadctl pair --r
