@@ -1,3 +1,16 @@
+microduck (0.1.4) bookworm; urgency=medium
+
+  * Add one-command Bluetooth gamepad pairing (`gamepadctl pair`) with safe
+    discovery cleanup and fix systemd unit names in gamepadctl.
+  * Stop active Bluetooth Connect() paging loops in gamepadd while the
+    controller is powered off.
+  * Order bluetooth.service after rsetup-hciattach@ttyS1 and microduck-gamepad
+    after aic8800-bt-nosniff to remove boot race conditions.
+  * Disable AIC8800 Wi-Fi power save via NetworkManager drop-in and report
+    detailed gamepad/hci0 status in microduck-selftest.
+
+ -- ZhangStudyLife <174326754+ZhangStudyLife@users.noreply.github.com>  Wed, 02 Dec 2026 12:05:00 +0800
+
 microduck (0.1.3) bookworm; urgency=medium
 
   * Harden daemon IPC and audio boundaries and test installed services.

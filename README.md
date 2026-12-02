@@ -24,7 +24,7 @@ sudo sh -c 'install -d -m 0755 /etc/apt/keyrings && curl -fsSL https://zhangstud
 sudo -u microduck microduck-selftest
 ```
 
-网页调试台使用板子局域网 IPv4 地址的 8080 端口。云端语音密钥和手柄地址的格式见 `/etc/microduck/secrets.env.example` 和 `/etc/microduck/gamepad.conf.example`。首次配置密钥时以 root 和 0600 权限创建 `secrets.env`。
+网页调试台使用板子局域网 IPv4 地址的 8080 端口。全新系统首次使用蓝牙手柄时运行 `sudo gamepadctl pair` 一键完成配对、信任和配置写入。云端语音密钥和手柄地址的格式见 `/etc/microduck/secrets.env.example` 和 `/etc/microduck/gamepad.conf.example`。首次配置密钥时以 root 和 0600 权限创建 `secrets.env`。
 
 `microduck-tools` 还提供 `microduck-asr-model`，直接运行可列出六个可选离线识别模型。按需安装一个模型，例如 `sudo microduck-asr-model cpu-zipformer-small`。工具从 sherpa-onnx 上游下载，并在写入 `/usr/share/microduck/models/asr` 前逐项验证 SHA-256。再次运行会先核对已安装文件。整机安装默认携带唤醒与 VAD 模型。
 

@@ -24,29 +24,21 @@ Zero 3W 的 AIC8800 由 SDIO 驱动加载蓝牙固件。下次开机时，system
 
 ## 首次配对
 
-先停掉 `microduck-gamepad` 服务，再运行 `bluetoothctl --agent NoInputNoOutput` 交互配对。
+推荐使用内置一键配对命令，自动停/启服务、过滤周围 BLE 广播、写入 `/etc/microduck/gamepad.conf`，且在 `Ctrl+C` 或 SSH 断线时自动关闭扫描：
 
-```text
-power on
-pairable on
-default-agent
-scan bredr
+```bash
+sudo gamepadctl pair
 ```
 
-看到 `Discovery started` 后，把手柄拨到蓝牙档，长按背面 Fn 和正面 Logo 约 3 秒，灯条快闪就松手。这款手柄的原生蓝牙模式配对时闪金黄色。确认板子扫到 `15:70:E7:46:45:5C Xbox Wireless Controller` 后，执行 `pair 15:70:E7:46:45:5C`，等到 `Pairing successful`。[飞智黑武士 5 Pro 说明书，第 7、9、11 页](https://cdn.shopify.com/s/files/1/0634/4245/2649/files/User_Manual_Vader_5_Pro_compressed.pdf?v=1779271609)
+按提示把手柄拨到蓝牙档，长按背面 Fn 和正面 Logo 约 3 秒至灯条金黄色快闪。工具发现手柄后会自动停止扫描并完成配对、信任、配置写入和服务拉起。若需清除旧绑定重新配对，运行：
 
-```text
-trust 15:70:E7:46:45:5C
-scan off
-connect 15:70:E7:46:45:5C
-info 15:70:E7:46:45:5C
+```bash
+sudo gamepadctl pair --re-pair
 ```
 
-`info` 应显示 `Paired: yes`、`Bonded: yes`、`Trusted: yes`、`Connected: yes`。输入 `pairable off` 和 `quit`，回到终端运行 `sudo systemctl start microduck-gamepad`。用 `gamepadctl watch` 确认在线并拨动摇杆，随后普通关机、短按 Logo 开机，再验证一次。
+也可指定目标地址：`sudo gamepadctl pair 15:70:E7:46:45:5C`。配对完成后可用 `gamepadctl watch` 确认在线并拨动摇杆，随后普通关机、短按 Logo 开机复验回连。
 
-如果已有配对记录，手柄也在原蓝牙档，但 `sudo btmon` 连续显示该地址认证失败（`Authentication Failure (0x05)`），可在手柄已快闪且被扫到时，用 `remove 15:70:E7:46:45:5C` 清除这只手柄的旧记录。等扫描重新发现同一地址，再执行上述配对步骤。单次 `br-connection-page-timeout` 表示寻呼超时，可先唤醒手柄并保留绑定。
-
-如果 `sudo hciconfig hci0 version` 也超时，且 `journalctl -k -b` 中有 `hci0: command ... tx timeout`，板载芯片连本地命令都没有应答。这时应保留手柄配对记录，先恢复 AIC8800，再检查手柄回连。
+如果 `sudo hciconfig hci0 version` 超时且 `journalctl -k -b` 中有 `hci0: command ... tx timeout`，说明板载 AIC8800 蓝牙芯片无应答。这时应保留手柄配对记录，先恢复 AIC8800，再检查手柄回连。
 
 ## 状态接口
 
