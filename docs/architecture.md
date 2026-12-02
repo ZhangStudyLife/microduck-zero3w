@@ -95,6 +95,8 @@ apt-cache policy microduck-zero3w-full
 sudo apt-get -t testing install microduck-zero3w-full
 ```
 
+远程长期保留 `main` 和 `dev`。每个 PR 合并后，合并人必须删除该 PR 对应的远程临时开发分支。如果合并时没有自动删除，在已合并的 PR 页面点击 **Delete branch**。以 `dev` 为来源分支的 PR 合并后仍保留 `dev`。
+
 候选与正式发布使用指向 `main` 已合并提交的标签。以 `0.1.3` 为例：
 
 - `v0.1.3-rc.1` 为十个主包生成 Debian 版本 `0.1.3`，通过 ARM64 安装测试后上传到 `/testing/`。若需修订，再用 `v0.1.3-rc.2`，主包版本为 `0.1.3+build2`。这样已装首个候选的板子可以用 APT 升级；同一标签重跑会复用首次发布的包。三个语音包按各自锁文件的版本发布。
