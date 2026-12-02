@@ -378,7 +378,7 @@ def pair(args):
                 print(f'手柄 {target_mac} 已配对（如需重配请加 --re-pair），已确认信任并同步配置。', flush=True)
 
         if not paired_mac:
-            state = {'path': None, 'mac': None, 'name': None, 'error': None, 'done': False}
+            state = {'path': None, 'mac': None, 'name': None, 'error': None, 'done': False, 'attempt': 0}
 
             def begin_pair(path, props):
                 if state['path'] is not None:
@@ -396,12 +396,32 @@ def pair(args):
                     if loop.is_running():
                         loop.quit()
 
+                def attempt_pair():
+                    state['attempt'] += 1
+                    dev_iface.Pair(reply_handler=on_paired, error_handler=on_error, timeout=30)
+                    return False
+
                 def on_error(err):
-                    state['error'] = err.get_dbus_message() if hasattr(err, 'get_dbus_message') else str(err)
+                    name = err.get_dbus_name() if hasattr(err, 'get_dbus_name') else ''
+                    msg = err.get_dbus_message() if hasattr(err, 'get_dbus_message') else str(err)
+                    if name == 'org.bluez.Error.AlreadyExists':
+                        on_paired()
+                        return
+                    # 手柄重配时可能同时反向回连主机，触发 ACL Connection Already Exists 碰撞；稍等后重试即可。
+                    retryable = (
+                        'org.bluez.Error.AuthenticationFailed',
+                        'org.bluez.Error.ConnectionAttemptFailed',
+                        'org.bluez.Error.InProgress',
+                    )
+                    if name in retryable and state['attempt'] < 3 and interrupted['sig'] is None:
+                        print(f"配对遇到无线碰撞（{msg}），1 秒后重试（第 {state['attempt'] + 1}/3 次）...", flush=True)
+                        GLib.timeout_add_seconds(1, attempt_pair)
+                        return
+                    state['error'] = msg
                     if loop.is_running():
                         loop.quit()
 
-                dev_iface.Pair(reply_handler=on_paired, error_handler=on_error, timeout=30)
+                attempt_pair()
 
             def on_interfaces_added(path, interfaces):
                 if not str(path).startswith(ADAPTER_PATH + '/dev_'):
