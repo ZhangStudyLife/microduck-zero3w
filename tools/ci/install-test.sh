@@ -90,11 +90,15 @@ for group in video render dialout input audio gpio spi spidev; do
     [[ " $groups " == *" $group "* ]] || { echo "missing group: $group" >&2; exit 1; }
 done
 test -x /usr/bin/microduck-selftest
-PYTHONPYCACHEPREFIX=/tmp/microduck-pycache python3 -m py_compile /usr/bin/microduck-selftest
+PYTHONPYCACHEPREFIX=/tmp/microduck-pycache python3 -m py_compile /usr/bin/microduck-selftest /usr/bin/gamepadctl
+gamepadctl --help | grep -Fq 'microduck-gamepad'
 runuser -u microduck -- python3 -c 'import runpy; assert runpy.run_path("/usr/bin/microduck-selftest")["apt_source"]()'
 test "$(microduck-asr-model | wc -l)" -eq 6
 test -r /etc/microduck/secrets.env.example
 test -r /etc/microduck/gamepad.conf.example
+grep -Fx 'After=rsetup-hciattach@ttyS1.service' /lib/systemd/system/bluetooth.service.d/after-aic8800.conf
+grep -Fx 'After=bluetooth.service aic8800-bt-nosniff.service' /lib/systemd/system/microduck-gamepad.service
+grep -Fx 'wifi.powersave = 2' /usr/lib/NetworkManager/conf.d/50-microduck-wifi-powersave.conf
 grep -Fx 'RuntimeWatchdogSec=30s' /usr/lib/systemd/system.conf.d/50-microduck-watchdog.conf
 journal=/usr/lib/systemd/journald.conf.d/50-microduck-limits.conf
 grep -Fx 'Storage=persistent' "$journal"

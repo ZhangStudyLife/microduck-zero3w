@@ -1,7 +1,7 @@
 [Unit]
 Description=Flydigi gamepad input and local state publisher
 Wants=bluetooth.service
-After=bluetooth.service
+After=bluetooth.service aic8800-bt-nosniff.service
 
 [Service]
 User=microduck

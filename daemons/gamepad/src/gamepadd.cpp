@@ -511,15 +511,16 @@ void Gamepad::apply_bluetooth() {
         if (state != WaitingBluetooth) set_state(WaitingBluetooth);
         request_connection();
     } else if (!bluetooth.paired) {
+        connection_call = sd_bus_slot_unref(connection_call);
         sd_event_source_set_enabled(retry, SD_EVENT_OFF);
+        last_connect_error.clear();
         set_state(NeedsPairing);
     } else if (!bluetooth.connected) {
-        if (state != Connecting) {
-            set_state(Connecting);
-            // 手柄开机也会主动发起 HID 连接，先给它留出连接窗口。
-            arm_retry();
-        }
-        request_connection();
+        // 已配对手柄开机时会主动发起回连；避免关机期间反复主动寻呼占用 AIC8800 射频。
+        connection_call = sd_bus_slot_unref(connection_call);
+        sd_event_source_set_enabled(retry, SD_EVENT_OFF);
+        last_connect_error.clear();
+        set_state(Connecting);
     } else if (!input) {
         if (state != WaitingInput) {
             // 手柄也会打开 HID 通道。先让它完成，避免两端同时连接同一 PSM。
@@ -546,7 +547,7 @@ void Gamepad::request_connection() {
         auto& pad = *static_cast<Gamepad*>(data);
         pad.connection_call = sd_bus_slot_unref(pad.connection_call);
         const auto* failure = sd_bus_message_get_error(message);
-        if (pad.state == WaitingBluetooth || pad.state == Connecting) {
+        if (pad.state == WaitingBluetooth || pad.state == WaitingInput) {
             if (failure && std::string_view(failure->name) != "org.bluez.Error.AlreadyConnected") {
                 if (failure->message && pad.last_connect_error != failure->message) {
                     pad.last_connect_error = failure->message;
@@ -569,8 +570,7 @@ void Gamepad::request_connection() {
                                           "ConnectProfile", finished, this, "s", hid_profile);
         if (result >= 0) arm_retry();
     } else {
-        result = sd_bus_call_method_async(bus, &connection_call, bluez, device_path.c_str(), device_interface,
-                                          "Connect", finished, this, "");
+        return;
     }
     if (result < 0) {
         set_state(state, "dbus_request_failed");
