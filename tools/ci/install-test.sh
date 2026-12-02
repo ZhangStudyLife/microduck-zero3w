@@ -94,6 +94,35 @@ PYTHONPYCACHEPREFIX=/tmp/microduck-pycache python3 -m py_compile /usr/bin/microd
 gamepadctl --help | grep -Fq 'microduck-gamepad'
 runuser -u microduck -- python3 -c 'import runpy; assert runpy.run_path("/usr/bin/microduck-selftest")["apt_source"]()'
 test "$(microduck-asr-model | wc -l)" -eq 6
+for cmd in gamepadctl camctl fridayctl robotctl microduck-selftest microduck-asr-model \
+    s288ctl at32-imuctl micctl speakerctl doubao-asrctl asrctl; do
+    comp=/usr/share/bash-completion/completions/$cmd
+    test -f "$comp"
+    test ! -x "$comp"
+    bash -n "$comp"
+done
+bash -c '
+    set -euo pipefail
+    check_comp() {
+        local cmd=$1 expected=$2 fn
+        shift 2
+        source "/usr/share/bash-completion/completions/$cmd"
+        fn=$(complete -p "$cmd" | sed -n "s/.*-F \([^ ]*\).*/\1/p")
+        COMP_WORDS=("$@")
+        COMP_CWORD=$((${#COMP_WORDS[@]} - 1))
+        COMPREPLY=()
+        "$fn"
+        printf "%s\n" "${COMPREPLY[@]}" | grep -Fxq "$expected"
+    }
+    check_comp gamepadctl status gamepadctl sta
+    check_comp gamepadctl --re-pair gamepadctl pair --r
+    check_comp camctl h265 camctl set --codec h2
+    check_comp fridayctl watch fridayctl wa
+    check_comp robotctl right_ankle robotctl joint status right_a
+    check_comp microduck-selftest --offline microduck-selftest --o
+    check_comp microduck-asr-model cpu-paraformer microduck-asr-model cpu-p
+    check_comp at32-imuctl euler at32-imuctl set data = eu
+'
 test -r /etc/microduck/secrets.env.example
 test -r /etc/microduck/gamepad.conf.example
 grep -Fx 'After=rsetup-hciattach@ttyS1.service' /lib/systemd/system/bluetooth.service.d/after-aic8800.conf
