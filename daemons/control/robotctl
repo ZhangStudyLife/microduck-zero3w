@@ -182,6 +182,6 @@ if __name__ == '__main__':
     except ValueError as error:
         sys.exit(str(error))
     except FileNotFoundError:
-        sys.exit('无法连接robotd：通信入口不存在。请先 sudo systemctl start robotd')
+        sys.exit('无法连接 robotd：通信入口不存在。请先运行 sudo systemctl start microduck-control.service')
     except OSError as error:
         sys.exit('无法访问robotd: %s' % error)
