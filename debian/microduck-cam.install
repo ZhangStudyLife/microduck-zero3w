@@ -1,3 +1,4 @@
 usr/libexec/microduck/camd
 usr/bin/camctl
+usr/share/bash-completion/completions/camctl
 etc/microduck/cam.conf

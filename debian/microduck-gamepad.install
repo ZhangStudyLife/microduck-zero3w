@@ -1,4 +1,5 @@
 usr/libexec/microduck/gamepadd
 usr/bin/gamepadctl
+usr/share/bash-completion/completions/gamepadctl
 etc/microduck/gamepad.conf
 etc/microduck/gamepad.conf.example

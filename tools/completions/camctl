@@ -1,0 +1,36 @@
+# shellcheck shell=bash
+
+_camctl() {
+    local cur prev
+    cur=${COMP_WORDS[COMP_CWORD]}
+    prev=${COMP_WORDS[COMP_CWORD - 1]}
+
+    if ((COMP_CWORD == 1)); then
+        mapfile -t COMPREPLY < <(compgen -W 'status watch set keyframe save snap --help' -- "$cur")
+        return
+    fi
+
+    case ${COMP_WORDS[1]} in
+        status)
+            mapfile -t COMPREPLY < <(compgen -W '--json --help' -- "$cur")
+            ;;
+        set)
+            case $prev in
+                --codec) mapfile -t COMPREPLY < <(compgen -W 'h264 h265 mjpeg' -- "$cur") ;;
+                --res) mapfile -t COMPREPLY < <(compgen -W '1920x1080 1280x720 640x480' -- "$cur") ;;
+                --hflip|--vflip) mapfile -t COMPREPLY < <(compgen -W '0 1' -- "$cur") ;;
+                --fps) mapfile -t COMPREPLY < <(compgen -W '15 24 30 60' -- "$cur") ;;
+                --bitrate|--quality|--gop) COMPREPLY=() ;;
+                *) mapfile -t COMPREPLY < <(compgen -W '--res --codec --bitrate --fps --quality --gop --hflip --vflip --help' -- "$cur") ;;
+            esac
+            ;;
+        snap)
+            if ((COMP_CWORD == 2)); then
+                compopt -o filenames 2>/dev/null || true
+                mapfile -t COMPREPLY < <(compgen -f -- "$cur")
+            fi
+            ;;
+    esac
+}
+
+complete -F _camctl camctl

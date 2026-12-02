@@ -1,0 +1,15 @@
+# shellcheck shell=bash
+
+_speakerctl() {
+    local cur
+    cur=${COMP_WORDS[COMP_CWORD]}
+
+    if ((COMP_CWORD == 1)); then
+        mapfile -t COMPREPLY < <(compgen -W 'play tone wav' -- "$cur")
+    elif ((COMP_CWORD == 2)) && [[ ${COMP_WORDS[1]} == play || ${COMP_WORDS[1]} == wav ]]; then
+        compopt -o filenames 2>/dev/null || true
+        mapfile -t COMPREPLY < <(compgen -f -- "$cur")
+    fi
+}
+
+complete -F _speakerctl speakerctl

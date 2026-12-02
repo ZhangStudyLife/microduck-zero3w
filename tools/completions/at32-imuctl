@@ -1,0 +1,69 @@
+# shellcheck shell=bash
+
+_at32_imuctl() {
+    local cur prev i cmd="" cmd_idx=0
+    cur=${COMP_WORDS[COMP_CWORD]}
+    prev=${COMP_WORDS[COMP_CWORD - 1]}
+
+    case $prev in
+        --device)
+            compopt -o filenames 2>/dev/null || true
+            mapfile -t COMPREPLY < <(compgen -W '/dev/ttyS3 /dev/ttyS5' -f -- "$cur")
+            return
+            ;;
+        --baud)
+            mapfile -t COMPREPLY < <(compgen -W '115200 921600 2000000' -- "$cur")
+            return
+            ;;
+    esac
+
+    for ((i = 1; i < COMP_CWORD; i++)); do
+        case ${COMP_WORDS[i]} in
+            --device|--baud) ((i++)) ;;
+            -*) ;;
+            *) cmd=${COMP_WORDS[i]}; cmd_idx=$i; break ;;
+        esac
+    done
+
+    if [[ -z $cmd ]]; then
+        mapfile -t COMPREPLY < <(compgen -W '--device --baud --help scan status watch debug save reinit set cal output timing temperature heater' -- "$cur")
+        return
+    fi
+
+    case $cmd in
+        set)
+            if [[ $prev == = && ${COMP_WORDS[COMP_CWORD - 2]:-} == data ]]; then
+                mapfile -t COMPREPLY < <(compgen -W 'euler quat raw filtered all' -- "$cur")
+            elif [[ $cur == data=* ]]; then
+                mapfile -t COMPREPLY < <(compgen -P 'data=' -W 'euler quat raw filtered all' -- "${cur#data=}")
+            elif [[ $prev == = ]]; then
+                COMPREPLY=()
+            else
+                compopt -o nospace 2>/dev/null || true
+                mapfile -t COMPREPLY < <(compgen -W 'baud= rate= data=' -- "$cur")
+            fi
+            ;;
+        cal)
+            if ((COMP_CWORD == cmd_idx + 1)); then
+                mapfile -t COMPREPLY < <(compgen -W 'gyro accel capture solve cancel status params' -- "$cur")
+            fi
+            ;;
+        output)
+            if ((COMP_CWORD == cmd_idx + 1)); then
+                mapfile -t COMPREPLY < <(compgen -W 'on off' -- "$cur")
+            fi
+            ;;
+        timing)
+            if ((COMP_CWORD == cmd_idx + 1)); then
+                mapfile -t COMPREPLY < <(compgen -W '0 1 2 3 4 5 6 7 8 9 10 11 12 13 reset' -- "$cur")
+            fi
+            ;;
+        heater)
+            if ((COMP_CWORD == cmd_idx + 1)); then
+                mapfile -t COMPREPLY < <(compgen -W 'stop unlock start' -- "$cur")
+            fi
+            ;;
+    esac
+}
+
+complete -F _at32_imuctl at32-imuctl

@@ -40,7 +40,7 @@ jobs:
       - name: Check shell scripts and compile Python entry points
         run: |
           {
-            git ls-files -z '*.sh' 'debian/*.post*'
+            git ls-files -z '*.sh' 'debian/*.post*' 'tools/completions/*'
             git grep -Ilz -E '^#!.*(ba|da|k|z)?sh([[:space:]]|$)' --
           } | sort -zu | xargs -0 -r shellcheck -x
           git ls-files -z '*.py' daemons/cam/camctl daemons/gamepad/gamepadctl daemons/control/robotctl | xargs -0 -r python3 -m py_compile
