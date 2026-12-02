@@ -183,7 +183,7 @@ jobs:
         timeout-minutes: 30
         run: |
           set -eu
-          sudo apt-get update
+          sudo apt-get -o Acquire::Languages=none -o Acquire::Retries=3 update
           sudo apt-get install -y --no-install-recommends systemd-container dpkg-dev apt-utils gnupg
           mkdir -p out/base
           read -r digest url < <(awk '/\.rootfs\.tar\.xz$/{print;exit}' image/base.lock)
@@ -250,7 +250,7 @@ jobs:
           APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
         run: |
           set -euo pipefail
-          sudo apt-get update && sudo apt-get install -y --no-install-recommends apt-utils gnupg
+          sudo apt-get -o Acquire::Languages=none -o Acquire::Retries=3 update && sudo apt-get install -y --no-install-recommends apt-utils gnupg
           GNUPGHOME=$(mktemp -d)
           export GNUPGHOME
           trap 'rm -rf "$GNUPGHOME"' EXIT
