@@ -63,6 +63,28 @@ def view():
         return "HTTP 200" if response.status == 200 and response.read(1) else ""
 
 
+def hci0():
+    info = command("hciconfig", "hci0", "-a")
+    if "UP" not in info.split():
+        raise ValueError("hci0 down")
+    for line in info.splitlines():
+        if "Link policy:" in line:
+            policy = line.split("Link policy:", 1)[1].strip()
+            if "SNIFF" in policy.split():
+                raise ValueError(f"SNIFF enabled ({policy})")
+            return f"UP ({policy})"
+    return "UP"
+
+
+def gamepad():
+    fields = dict(item.split("=", 1) for item in command("gamepadctl", "raw-status").split())
+    if fields.get("online") == "1":
+        return fields.get("event", "online")
+    state = fields.get("state", "offline")
+    hint = " (run: sudo gamepadctl pair)" if state == "needs_pairing" else ""
+    raise ValueError(f"state={state} paired={fields.get('paired', '?')} connected={fields.get('connected', '?')}{hint}")
+
+
 def apt_source():
     # Read APT_CONFIG before system-wide update hooks and keep every write in tmp.
     with tempfile.TemporaryDirectory() as tmp:
@@ -124,7 +146,7 @@ def main():
         check(name, probe)
     check("cam", lambda: json.loads(command("camctl", "status", "--json"))["state"])
     check("voice", lambda: "{engine} {state}".format_map(json.loads(command("fridayctl", "status"))))
-    check("hci0 UP", lambda: "UP" in command("hciconfig", "hci0").split())
+    check("hci0 UP", hci0)
     if args.offline:
         print("SKIP signed APT source (--offline)")
     else:
@@ -132,7 +154,7 @@ def main():
     check("rkaiq_3A.service", lambda: command("systemctl", "is-active", "rkaiq_3A.service") == "active", True)
     check("IMX219 sensor", lambda: any(Path("/sys/bus/i2c/drivers/imx219").glob("[0-9]*-*")), True)
     check("IMU online", imu, True)
-    check("gamepad online", lambda: "online=1" in command("gamepadctl", "raw-status").split(), True)
+    check("gamepad online", gamepad, True)
     check("/etc/microduck/secrets.env", Path("/etc/microduck/secrets.env").is_file, True)
     return int(failed)
 

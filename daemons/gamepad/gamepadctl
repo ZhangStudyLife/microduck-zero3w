@@ -1,14 +1,24 @@
 #!/usr/bin/env python3
-"""通过本机 Socket 查看 gamepad；watch 退出不影响服务。"""
+"""通过本机 Socket 查看 gamepad，并提供一键蓝牙配对；watch 退出不影响服务。"""
+import argparse
+import os
+import re
 import select
 import shutil
 import signal
 import socket
+import subprocess
 import sys
+import tempfile
 import time
 
 SOCKET_PATH = '@GAMEPAD_STATE_SOCK@'
 CONTROL_PATH = '@GAMEPAD_CONTROL_SOCK@'
+CONFIG_PATH = '@GAMEPAD_CONFIG@'
+SERVICE_NAME = 'microduck-gamepad.service'
+ADAPTER_PATH = '/org/bluez/hci0'
+AGENT_PATH = '/org/microduck/gamepad_agent'
+MAC_RE = re.compile(r'^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$')
 NAMES = ('A', 'B', 'X', 'Y', 'LB', 'RB', 'VIEW', 'MENU', 'L3', 'R3', 'LOGO')
 STATES = {'waiting_bluetooth': '等待蓝牙', 'needs_pairing': '需要首次配对',
           'connecting': '等待/连接手柄', 'waiting_input': '等待输入设备', 'online': '输入可用'}
@@ -71,7 +81,7 @@ def stick(x, y, active):
 def display(state, last='-'):
     if state is None:
         return ('gamepad  服务不可达，等待恢复…\n'
-                '可执行 systemctl status gamepad --no-pager 查看服务。\n'
+                '可执行 systemctl status microduck-gamepad --no-pager 查看服务。\n'
                 '每秒尝试重连；Ctrl+C 退出查看。')
     active = available(state)
     buttons = int(state['buttons']) if active else 0
@@ -185,14 +195,368 @@ def watch():
         print('\033[?25h\033[?1049l', end='', flush=True)
 
 
+def read_configured_mac():
+    try:
+        with open(CONFIG_PATH, 'r', encoding='utf-8') as handle:
+            line = handle.readline().strip()
+        if line.startswith('address='):
+            mac = line[8:].strip().upper()
+            if MAC_RE.match(mac):
+                return mac
+    except OSError:
+        pass
+    return None
+
+
+def write_configured_mac(mac):
+    target = f'address={mac}\n'
+    if read_configured_mac() == mac:
+        return False
+    config_dir = os.path.dirname(CONFIG_PATH) or '/etc/microduck'
+    fd, temp_path = tempfile.mkstemp(prefix='.gamepad.conf.', dir=config_dir)
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            handle.write(target)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temp_path, 0o644)
+        os.replace(temp_path, CONFIG_PATH)
+    except Exception:
+        try:
+            os.unlink(temp_path)
+        except OSError:
+            pass
+        raise
+    return True
+
+
+def is_gamepad_candidate(props, target_mac):
+    addr = str(props.get('Address', '')).upper()
+    if not MAC_RE.match(addr):
+        return False
+    if target_mac:
+        return addr == target_mac
+    if bool(props.get('Paired', False)):
+        return False
+    if str(props.get('AddressType', 'public')).lower() == 'random':
+        return False
+    name = str(props.get('Name', '') or props.get('Alias', '')).lower()
+    icon = str(props.get('Icon', ''))
+    dev_class = int(props.get('Class', 0))
+    return (icon == 'input-gaming'
+            or (dev_class & 0x1F00) == 0x0500
+            or any(token in name for token in ('xbox', 'controller', 'gamepad', 'flydigi')))
+
+
+def wait_online(timeout_s=8.0):
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            with connect() as client:
+                state = decode(client.recv(4096))
+                if state.get('online') == '1':
+                    return state.get('event', '-')
+        except OSError:
+            pass
+        time.sleep(0.25)
+    return None
+
+
+def pair(args):
+    parser = argparse.ArgumentParser(prog='gamepadctl pair', description='一键扫描、配对、信任并配置蓝牙手柄')
+    parser.add_argument('mac', nargs='?', help='可选：指定目标手柄 MAC 地址')
+    parser.add_argument('--timeout', type=int, default=60, help='扫描超时秒数（默认 60）')
+    parser.add_argument('--re-pair', action='store_true', help='先清除旧配对记录再重新配对')
+    opts = parser.parse_args(args)
+
+    if os.geteuid() != 0:
+        sys.exit('需要 root 权限：请运行 sudo gamepadctl pair')
+    if opts.timeout < 5 or opts.timeout > 300:
+        sys.exit('超时参数需在 5～300 秒之间')
+    target_mac = None
+    if opts.mac:
+        if not MAC_RE.match(opts.mac):
+            sys.exit(f'无效的蓝牙 MAC 地址：{opts.mac}')
+        target_mac = opts.mac.upper()
+
+    try:
+        import dbus
+        import dbus.mainloop.glib
+        import dbus.service
+        from gi.repository import GLib
+    except ImportError as error:
+        sys.exit(f'缺少蓝牙 D-Bus 依赖（python3-dbus / python3-gi）：{error}')
+
+    dbus.mainloop.glib.DBusGMainLoop(set_as_default=True)
+    bus = dbus.SystemBus()
+    manager = dbus.Interface(bus.get_object('org.bluez', '/'), 'org.freedesktop.DBus.ObjectManager')
+    try:
+        adapter_obj = bus.get_object('org.bluez', ADAPTER_PATH)
+        adapter = dbus.Interface(adapter_obj, 'org.bluez.Adapter1')
+        adapter_props = dbus.Interface(adapter_obj, 'org.freedesktop.DBus.Properties')
+        agent_mgr = dbus.Interface(bus.get_object('org.bluez', '/org/bluez'), 'org.bluez.AgentManager1')
+    except dbus.DBusException as error:
+        sys.exit(f'无法访问蓝牙适配器 {ADAPTER_PATH}：{error.get_dbus_message()}')
+
+    class NoInputAgent(dbus.service.Object):
+        @dbus.service.method('org.bluez.Agent1', in_signature='', out_signature='')
+        def Release(self):
+            pass
+
+        @dbus.service.method('org.bluez.Agent1', in_signature='ou', out_signature='')
+        def RequestConfirmation(self, _device, _passkey):
+            pass
+
+        @dbus.service.method('org.bluez.Agent1', in_signature='o', out_signature='')
+        def RequestAuthorization(self, _device):
+            pass
+
+        @dbus.service.method('org.bluez.Agent1', in_signature='os', out_signature='')
+        def AuthorizeService(self, _device, _uuid):
+            pass
+
+        @dbus.service.method('org.bluez.Agent1', in_signature='', out_signature='')
+        def Cancel(self):
+            pass
+
+    was_active = subprocess.run(
+        ['systemctl', 'is-active', '--quiet', SERVICE_NAME], check=False
+    ).returncode == 0
+    if was_active:
+        subprocess.run(['systemctl', 'stop', SERVICE_NAME], check=False)
+
+    loop = GLib.MainLoop()
+    interrupted = {'sig': None}
+    discovering = False
+    agent = None
+    paired_mac = None
+    paired_device_path = None
+    signal_matches = []
+
+    def stop_loop(signum, _frame):
+        interrupted['sig'] = signum
+        if loop.is_running():
+            loop.quit()
+
+    old_handlers = {sig: signal.signal(sig, stop_loop) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+
+    def stop_discovery():
+        nonlocal discovering
+        if not discovering:
+            return
+        discovering = False
+        try:
+            adapter.StopDiscovery()
+        except dbus.DBusException:
+            pass
+
+    try:
+        adapter_props.Set('org.bluez.Adapter1', 'Powered', dbus.Boolean(True))
+        adapter_props.Set('org.bluez.Adapter1', 'Pairable', dbus.Boolean(True))
+        agent = NoInputAgent(bus, AGENT_PATH)
+        agent_mgr.RegisterAgent(AGENT_PATH, 'NoInputNoOutput')
+        agent_mgr.RequestDefaultAgent(AGENT_PATH)
+
+        objects = manager.GetManagedObjects()
+        if opts.re_pair:
+            remove_mac = target_mac or read_configured_mac()
+            if remove_mac:
+                old_path = f"{ADAPTER_PATH}/dev_{remove_mac.replace(':', '_')}"
+                if old_path in objects:
+                    print(f'清除旧配对记录：{remove_mac}', flush=True)
+                    adapter.RemoveDevice(old_path)
+                    objects = manager.GetManagedObjects()
+        elif target_mac:
+            existing_path = f"{ADAPTER_PATH}/dev_{target_mac.replace(':', '_')}"
+            existing_dev = objects.get(existing_path, {}).get('org.bluez.Device1')
+            if existing_dev and bool(existing_dev.get('Paired', False)):
+                dev_props = dbus.Interface(bus.get_object('org.bluez', existing_path), 'org.freedesktop.DBus.Properties')
+                dev_props.Set('org.bluez.Device1', 'Trusted', dbus.Boolean(True))
+                write_configured_mac(target_mac)
+                paired_mac = target_mac
+                paired_device_path = existing_path
+                print(f'手柄 {target_mac} 已配对（如需重配请加 --re-pair），已确认信任并同步配置。', flush=True)
+
+        if not paired_mac:
+            state = {'path': None, 'mac': None, 'name': None, 'error': None, 'done': False, 'attempt': 0}
+
+            def begin_pair(path, props):
+                if state['path'] is not None:
+                    return
+                state['path'] = str(path)
+                state['mac'] = str(props.get('Address', '')).upper()
+                state['name'] = str(props.get('Name', '') or props.get('Alias', '') or state['mac'])
+                print(f"发现手柄：{state['name']} ({state['mac']})，停止扫描并开始配对...", flush=True)
+                stop_discovery()
+                dev_obj = bus.get_object('org.bluez', state['path'])
+                dev_iface = dbus.Interface(dev_obj, 'org.bluez.Device1')
+
+                def on_paired():
+                    state['done'] = True
+                    if loop.is_running():
+                        loop.quit()
+
+                def attempt_pair():
+                    state['attempt'] += 1
+                    dev_iface.Pair(reply_handler=on_paired, error_handler=on_error, timeout=30)
+                    return False
+
+                def on_error(err):
+                    name = err.get_dbus_name() if hasattr(err, 'get_dbus_name') else ''
+                    msg = err.get_dbus_message() if hasattr(err, 'get_dbus_message') else str(err)
+                    if name == 'org.bluez.Error.AlreadyExists':
+                        on_paired()
+                        return
+                    # 手柄重配时可能同时反向回连主机，触发 ACL Connection Already Exists 碰撞；稍等后重试即可。
+                    retryable = (
+                        'org.bluez.Error.AuthenticationFailed',
+                        'org.bluez.Error.ConnectionAttemptFailed',
+                        'org.bluez.Error.InProgress',
+                    )
+                    if name in retryable and state['attempt'] < 3 and interrupted['sig'] is None:
+                        print(f"配对遇到无线碰撞（{msg}），1 秒后重试（第 {state['attempt'] + 1}/3 次）...", flush=True)
+                        GLib.timeout_add_seconds(1, attempt_pair)
+                        return
+                    state['error'] = msg
+                    if loop.is_running():
+                        loop.quit()
+
+                attempt_pair()
+
+            def on_interfaces_added(path, interfaces):
+                if not str(path).startswith(ADAPTER_PATH + '/dev_'):
+                    return
+                dev = interfaces.get('org.bluez.Device1')
+                if dev and is_gamepad_candidate(dev, target_mac):
+                    begin_pair(path, dev)
+
+            def on_properties_changed(interface, changed, _invalidated, path=None):
+                if interface != 'org.bluez.Device1' or not path or not str(path).startswith(ADAPTER_PATH + '/dev_'):
+                    return
+                if not any(key in changed for key in ('Name', 'Alias', 'Class', 'Icon', 'RSSI', 'UUIDs')):
+                    return
+                try:
+                    dev_props = dbus.Interface(bus.get_object('org.bluez', path), 'org.freedesktop.DBus.Properties')
+                    props = dev_props.GetAll('org.bluez.Device1')
+                except dbus.DBusException:
+                    return
+                if is_gamepad_candidate(props, target_mac):
+                    begin_pair(path, props)
+
+            signal_matches.append(bus.add_signal_receiver(
+                on_interfaces_added,
+                dbus_interface='org.freedesktop.DBus.ObjectManager',
+                signal_name='InterfacesAdded',
+            ))
+            signal_matches.append(bus.add_signal_receiver(
+                on_properties_changed,
+                dbus_interface='org.freedesktop.DBus.Properties',
+                signal_name='PropertiesChanged',
+                path_keyword='path',
+            ))
+
+            try:
+                adapter.SetDiscoveryFilter({'Transport': dbus.String('bredr')})
+            except dbus.DBusException:
+                pass
+            try:
+                adapter.StartDiscovery()
+                discovering = True
+            except dbus.DBusException as error:
+                if error.get_dbus_name() != 'org.bluez.Error.InProgress':
+                    raise
+                sys.exit('蓝牙适配器正被其他进程占用扫描，请先关闭残留的 bluetoothctl 后重试。')
+
+            # 若目标设备已被蓝牙栈缓存但尚未配对，直接触发配对；否则等待广播发现。
+            for path, interfaces in objects.items():
+                dev = interfaces.get('org.bluez.Device1')
+                if dev and target_mac and is_gamepad_candidate(dev, target_mac):
+                    begin_pair(path, dev)
+                    break
+
+            if state['path'] is None:
+                print(
+                    f'正在扫描蓝牙手柄（最长 {opts.timeout} 秒）...\n'
+                    '请把手柄拨到蓝牙档，长按背面 Fn + 正面 Logo 约 3 秒至灯条快闪（Ctrl+C 可安全取消）。',
+                    flush=True,
+                )
+
+            timer_active = [True]
+
+            def on_timeout():
+                timer_active[0] = False
+                if state['path'] is None:
+                    state['error'] = f'扫描超时（{opts.timeout} 秒内未发现配对模式的手柄）'
+                    if loop.is_running():
+                        loop.quit()
+                return False
+
+            timer_id = GLib.timeout_add_seconds(opts.timeout, on_timeout)
+            try:
+                loop.run()
+            finally:
+                if timer_active[0]:
+                    GLib.source_remove(timer_id)
+
+            if interrupted['sig'] is not None:
+                sys.exit('\n已取消配对，蓝牙扫描已关闭。')
+            if state['error']:
+                sys.exit(f"配对失败：{state['error']}")
+            if not state['done']:
+                sys.exit('配对未完成。')
+
+            dev_props = dbus.Interface(bus.get_object('org.bluez', state['path']), 'org.freedesktop.DBus.Properties')
+            dev_props.Set('org.bluez.Device1', 'Trusted', dbus.Boolean(True))
+            changed = write_configured_mac(state['mac'])
+            paired_mac = state['mac']
+            paired_device_path = state['path']
+            print(f'配对并信任成功：{paired_mac}' + (f'（已更新 {CONFIG_PATH}）' if changed else ''), flush=True)
+    finally:
+        for match in signal_matches:
+            match.remove()
+        stop_discovery()
+        try:
+            adapter_props.Set('org.bluez.Adapter1', 'Pairable', dbus.Boolean(False))
+        except dbus.DBusException:
+            pass
+        if agent is not None:
+            try:
+                agent_mgr.UnregisterAgent(AGENT_PATH)
+            except dbus.DBusException:
+                pass
+            agent.remove_from_connection()
+        for sig, handler in old_handlers.items():
+            signal.signal(sig, handler)
+        if paired_mac or was_active:
+            subprocess.run(['systemctl', 'start', SERVICE_NAME], check=False)
+
+    if paired_device_path:
+        try:
+            dev_obj = bus.get_object('org.bluez', paired_device_path)
+            dev_props = dbus.Interface(dev_obj, 'org.freedesktop.DBus.Properties')
+            if not bool(dev_props.Get('org.bluez.Device1', 'Connected')):
+                dbus.Interface(dev_obj, 'org.bluez.Device1').Connect(timeout=10)
+        except dbus.DBusException:
+            pass
+    event = wait_online(8.0)
+    if event:
+        print(f'手柄已上线（{event}），可运行 gamepadctl watch 查看实时输入。')
+    else:
+        print(f'配对已保存（{paired_mac}），服务已恢复运行。短按手柄 Logo 键即可回连。')
+    return 0
+
+
 def main():
     args = sys.argv[1:]
     if not args or args == ['--help']:
-        print('用法：gamepadctl status | watch | raw-status')
+        print('用法：gamepadctl status | watch | raw-status | pair [--re-pair] [MAC]')
         print('振动：gamepadctl rumble 左握把 右握把 LT RT 毫秒（强度 0～100，时长按 10 ms 递增）')
+        print('配对：sudo gamepadctl pair [--timeout 60] [--re-pair] [MAC]')
         print('watch：手柄图与数值；Ctrl+C 仅退出查看。')
-        print('服务：systemctl status gamepad；日志：journalctl -u gamepad -f')
+        print('服务：systemctl status microduck-gamepad；日志：journalctl -u microduck-gamepad -f')
         return 0
+    if args[0] == 'pair':
+        return pair(args[1:])
     if args == ['watch']:
         if not sys.stdout.isatty():
             sys.exit('watch需要交互终端；读取一帧请使用 raw-status')
@@ -203,7 +567,7 @@ def main():
             sys.exit('用法：gamepadctl rumble 左握把 右握把 LT RT 毫秒')
         return rumble(args)
     if args not in (['status'], ['raw-status']):
-        sys.exit('用法：gamepadctl status | watch | raw-status')
+        sys.exit('用法：gamepadctl status | watch | raw-status | pair [--re-pair] [MAC]')
     with connect() as client:
         packet = client.recv(4096)
         state = decode(packet)
@@ -219,4 +583,4 @@ if __name__ == '__main__':
     except KeyboardInterrupt:
         pass
     except OSError as error:
-        sys.exit('gamepad 服务不可达：%s\n请执行 systemctl status gamepad --no-pager' % error)
+        sys.exit('gamepad 服务不可达：%s\n请执行 systemctl status microduck-gamepad --no-pager' % error)

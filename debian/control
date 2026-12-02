@@ -48,7 +48,7 @@ Description: AT32 serial IMU telemetry and configuration service
 
 Package: microduck-gamepad
 Architecture: arm64
-Depends: ${misc:Depends}, ${shlibs:Depends}, microduck-bsp-zero3w (= ${binary:Version}), bluez, python3
+Depends: ${misc:Depends}, ${shlibs:Depends}, microduck-bsp-zero3w (= ${binary:Version}), bluez, python3, python3-dbus, python3-gi
 Description: Bluetooth gamepad state and vibration service
  Part of the MicroDuck robot software for Debian Bookworm on RK3566.
 

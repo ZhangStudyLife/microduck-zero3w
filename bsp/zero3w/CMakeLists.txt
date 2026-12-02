@@ -13,5 +13,6 @@ install(FILES overlays.enabled boot/cmdline.fragment DESTINATION ${CMAKE_INSTALL
 install(PROGRAMS scripts/aic8800-reset scripts/aic8800-disable-sniff scripts/imx219-1080p.sh DESTINATION ${daemon_dir}/bsp)
 install(DIRECTORY systemd/ DESTINATION /lib/systemd/system)
 install(DIRECTORY system.conf.d journald.conf.d DESTINATION /usr/lib/systemd)
+install(DIRECTORY NetworkManager/conf.d/ DESTINATION /usr/lib/NetworkManager/conf.d)
 install(DIRECTORY udev/ DESTINATION /lib/udev/rules.d)
 install(DIRECTORY sysusers/ DESTINATION /usr/lib/sysusers.d)
