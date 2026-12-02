@@ -1,0 +1,29 @@
+# shellcheck shell=bash
+
+_gamepadctl() {
+    local cur prev words macs
+    cur=${COMP_WORDS[COMP_CWORD]}
+    prev=${COMP_WORDS[COMP_CWORD - 1]}
+
+    if ((COMP_CWORD == 1)); then
+        mapfile -t COMPREPLY < <(compgen -W 'status watch raw-status rumble pair --help' -- "$cur")
+        return
+    fi
+
+    case ${COMP_WORDS[1]} in
+        pair)
+            if [[ $prev == --timeout ]]; then
+                mapfile -t COMPREPLY < <(compgen -W '15 30 60 120' -- "$cur")
+                return
+            fi
+            words='--timeout --re-pair --help'
+            if [[ $cur != -* && -r /etc/microduck/gamepad.conf ]]; then
+                macs=$(sed -n 's/^address=//p' /etc/microduck/gamepad.conf 2>/dev/null)
+                words="$words $macs"
+            fi
+            mapfile -t COMPREPLY < <(compgen -W "$words" -- "$cur")
+            ;;
+    esac
+}
+
+complete -F _gamepadctl gamepadctl

@@ -1,0 +1,24 @@
+# shellcheck shell=bash
+
+_asrctl() {
+    local cur cmd
+    cur=${COMP_WORDS[COMP_CWORD]}
+
+    if ((COMP_CWORD == 1)); then
+        mapfile -t COMPREPLY < <(compgen -W 'list wav live bench' -- "$cur")
+        return
+    fi
+
+    cmd=${COMP_WORDS[1]}
+    if ((COMP_CWORD == 2)) && [[ $cmd == wav || $cmd == live || $cmd == bench ]]; then
+        mapfile -t COMPREPLY < <(compgen -W 'cpu-zipformer-small cpu-zipformer cpu-paraformer rknn-paraformer rknn-sensevoice vad-sensevoice vad-paraformer cloud-aliyun cloud-doubao' -- "$cur")
+        return
+    fi
+
+    if { [[ $cmd == wav ]] && ((COMP_CWORD == 3)); } || { [[ $cmd == bench ]] && ((COMP_CWORD >= 4)); }; then
+        compopt -o filenames 2>/dev/null || true
+        mapfile -t COMPREPLY < <(compgen -f -- "$cur")
+    fi
+}
+
+complete -F _asrctl asrctl

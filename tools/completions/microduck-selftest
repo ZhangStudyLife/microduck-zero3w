@@ -1,0 +1,9 @@
+# shellcheck shell=bash
+
+_microduck_selftest() {
+    local cur
+    cur=${COMP_WORDS[COMP_CWORD]}
+    mapfile -t COMPREPLY < <(compgen -W '--offline --help' -- "$cur")
+}
+
+complete -F _microduck_selftest microduck-selftest

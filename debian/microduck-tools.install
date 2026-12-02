@@ -6,4 +6,12 @@ usr/bin/doubao-asrctl
 usr/bin/asrctl
 usr/bin/microduck-selftest
 usr/bin/microduck-asr-model
+usr/share/bash-completion/completions/s288ctl
+usr/share/bash-completion/completions/at32-imuctl
+usr/share/bash-completion/completions/micctl
+usr/share/bash-completion/completions/speakerctl
+usr/share/bash-completion/completions/doubao-asrctl
+usr/share/bash-completion/completions/asrctl
+usr/share/bash-completion/completions/microduck-selftest
+usr/share/bash-completion/completions/microduck-asr-model
 usr/share/microduck/asr-models.json

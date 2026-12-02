@@ -1,4 +1,5 @@
 usr/libexec/microduck/fridayd
 usr/bin/fridayctl
+usr/share/bash-completion/completions/fridayctl
 etc/microduck/voice.conf
 etc/microduck/secrets.env.example
