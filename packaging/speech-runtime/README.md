@@ -1,11 +1,16 @@
-# 语音运行库
+# 语音运行库打包
 
-在 Debian Bookworm arm64 构建机安装 curl、python3、dpkg-dev、binutils、patchelf 和 Radxa 的 rknpu2-rk356x，然后从项目根目录执行：
+把上游预编译好的 **Sherpa-ONNX（含 RKNN）** 和 **ONNX Runtime** 打包成 Debian 的 `.deb`，供主项目编译和运行语音服务用。版本和文件哈希都锁在 `runtime.lock` 里。
+
+## 怎么打
+
+在 Debian 12 Bookworm arm64 机器上先装好构建工具和 RKNN 库（`curl python3 dpkg-dev binutils patchelf rknpu2-rk356x`），然后在仓库根目录执行：
 
 ```sh
 packaging/speech-runtime/build-deb.sh /srv/microduck/debs
 ```
 
-runtime.lock 固定 Sherpa-ONNX 2.0.3 RKNN、配套 ONNX Runtime 1.28.2 和包版本。脚本校验两份归档，再校验三个共享库、Sherpa C 头及 ONNX Runtime 的全部 18 个头文件。onnxruntime_c_api.h 在 Linux 下还引用 onnxruntime_error_code.h 和 onnxruntime_ep_c_api.h。
+会在目标目录生成两个包：
 
-运行包保留供应商 SONAME，通过 $ORIGIN 查找同目录依赖。DEBIAN/symbols 记录实际导出符号和精确软件包版本。开发包提供经校验的头文件及 microduck-speech-runtime.pc。安装两个包后即可通过 pkg-config 构建主项目。
+- `microduck-speech-runtime`：板子运行时需要的共享库。
+- `microduck-speech-runtime-dev`：头文件和 `pkg-config` 文件（装上它才能编译主项目的语音模块）。
