@@ -95,6 +95,7 @@ const padSize = { w: 0, h: 0 };
 
 // IMU live & smoothed animation state
 let imuState = { online: false };
+let imuReady = false;
 let imuTargetQ = null;
 let imuDisplayQ = null;
 let imuRaf = 0;
@@ -233,7 +234,7 @@ function imuFrame(now) {
 }
 
 function scheduleImuDraw() {
-  if (moduleName !== "imu" || document.hidden || imuRaf) return;
+  if (moduleName !== "imu" || document.hidden || imuRaf || !imuReady) return;
   imuRaf = requestAnimationFrame(imuFrame);
 }
 
@@ -312,6 +313,20 @@ function updateCalibration(status) {
 
 function renderImu(packet) {
   imuState = packet;
+  imuReady = true;
+  const flash = packet.flash;
+  let message = "";
+  if (flash?.stage === "flashing") {
+    setText($("firmware-id"), "—");
+    message = `升级中 ${flash.written} / ${flash.total} 字节`;
+  } else if (flash?.stage === "verified") {
+    message = "升级完成，运行固件已核对";
+  } else if (flash?.result) {
+    if (flash.result === 8) message = "旧固件需先通过 SWD 安装 Bootloader";
+    else if (flash.errno === 110) message = `${flash.stage} 应答超时，可重新提交同一升级包`;
+    else message = `${flash.stage} 失败 · ${flash.result > 0 ? "MCU " + flash.result : "errno " + flash.errno}`;
+  }
+  setText($("flash-state"), message);
   const fresh = packet.online && packet.age_ms >= 0 && packet.age_ms <= 200;
   const q = fresh && packet.valid ? scenes.toQuaternion(packet) : null;
   imuTargetQ = q;
@@ -361,7 +376,7 @@ function renderImu(packet) {
 function setControls() {
   $("cam-apply").disabled = $("cam-save").disabled = busy.cam || !camState.presets;
   const s = imuState.status;
-  const sig = `${busy.gamepad}|${gamepadState.online}|${busy.imu}|${imuState.online}|${s?.cal_mode}|${s?.cal_state}|${s?.poses}`;
+  const sig = `${busy.gamepad}|${gamepadState.online}|${busy.imu}|${imuState.flash?.stage}|${imuState.online}|${s?.cal_mode}|${s?.cal_state}|${s?.poses}`;
   if (sig === lastControlSig) return;
   lastControlSig = sig;
 
@@ -369,7 +384,8 @@ function setControls() {
   for (const btn of dom.rumbleButtons) btn.disabled = padDisabled;
 
   for (const btn of dom.imuButtons)
-    btn.disabled = busy.imu || (btn.dataset.imu !== "scan" && !imuState.online);
+    btn.disabled = busy.imu || imuState.flash?.stage === "flashing" ||
+      (!["scan", "flash"].includes(btn.dataset.imu) && !imuState.online);
 
   const phase = s?.cal_state;
   const working = phase >= 1 && phase <= 4;
@@ -389,13 +405,15 @@ async function command(module, action, body, noticeEl, success) {
   try {
     const response = await fetch("/api/" + module + "/" + action, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body)
+      headers: { "Content-Type": body instanceof File ? "application/octet-stream" : "application/json" },
+      body: body instanceof File ? body : JSON.stringify(body)
     });
     const result = await response.json();
     if (!result.ok) {
       let error = result.result ? (mcuErrors[result.result] || "错误 " + result.result) :
         (errors[result.error] || result.error);
+      if (action === "firmware" && result.result === 8) error = "旧固件需先通过 SWD 安装 Bootloader";
+      if (result.error === "package") error = "升级包长度、板型或 CRC32 错误";
       if (result.uncertain) error += "（状态待确认）";
       notify(noticeEl, error, true);
       return null;
@@ -1537,7 +1555,7 @@ function startStream() {
     if (events === stream) render({ online: false, state: "unavailable" });
   };
   watchdog = setInterval(() => {
-    const limit = (module === "cam" || module === "voice") ? 1500 : 350;
+    const limit = module === "gamepad" ? 350 : 1500;
     if (performance.now() - lastPacket > limit)
       render({ online: false, state: "unavailable" });
   }, 150);
@@ -1611,6 +1629,19 @@ $("config-form").addEventListener("submit", async event => {
     rate: Number(dom.imuRate.value)
   }, dom.configNotice, "已应用");
   if (result?.status) updateConfig(result.status, true);
+});
+
+document.querySelector('[data-imu="firmware"]').addEventListener("click", async () => {
+  const result = await command("imu", "firmware", {}, $("flash-notice"), "已读取运行固件");
+  setText($("firmware-id"), result ? `${result.size} 字节 · CRC32 ${result.crc32.toString(16).padStart(8, "0")}` : "—");
+});
+$("flash-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const file = $("flash-file").files[0];
+  if (!file) return;
+  if (file.size <= 12 || file.size > 57356) return notify($("flash-notice"), "升级包大小无效", true);
+  setText($("firmware-id"), "—");
+  await command("imu", "flash", file, $("flash-notice"), "升级请求已受理");
 });
 
 document.querySelector('[data-imu="scan"]').addEventListener("click", async () => {

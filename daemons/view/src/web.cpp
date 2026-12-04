@@ -1,3 +1,4 @@
+#include <microduck/at32_imu.hpp>
 #include <microduck/ipc/paths.hpp>
 #include <microduck/ipc/unix_address.hpp>
 #include "cam_stream.hpp"
@@ -187,7 +188,8 @@ public:
             event_add(tick_, &tick_interval);
             open_source();
         }
-        send_event(req, latest_.empty() ? unavailable : std::string_view(latest_));
+        if (!latest_.empty()) send_event(req, latest_);
+        else if (fd_ < 0) send_event(req, unavailable);
     }
 
 private:
@@ -360,7 +362,7 @@ std::string encode(std::string_view module, std::string_view action, json_object
         return command;
     }
     if (module == "imu") {
-        if (action == "debug" || action == "params" || action == "scan") return std::string(action);
+        if (action == "firmware" || action == "debug" || action == "params" || action == "scan") return std::string(action);
         if (action == "set") {
             const int baud = integer(body, "baud"), rate = integer(body, "rate"), mask = integer(body, "mask");
             constexpr int rates[] = {10, 25, 50, 100, 200, 250, 500, 1000};
@@ -820,6 +822,18 @@ private:
         }
         const char* content_type = evhttp_find_header(evhttp_request_get_input_headers(req), "Content-Type");
         const std::string_view mime = content_type ? content_type : "";
+        if (module == "imu" && action == "flash") {
+            if (mime != "application/octet-stream")
+                return respond(req, 415, R"({"ok":false,"error":"arguments"})");
+            auto* input = evhttp_request_get_input_buffer(req);
+            const auto size = evbuffer_get_length(input);
+            if (size <= 12 || size > at32_package_limit)
+                return respond(req, 400, R"({"ok":false,"error":"package"})");
+            std::string packet("flash ");
+            packet.resize(6 + size);
+            evbuffer_copyout(input, packet.data() + 6, size);
+            return port.send(req, packet, true);
+        }
         if (mime != "application/json" && mime.substr(0, 17) != "application/json;") {
             respond(req, 415, R"({"ok":false,"error":"arguments"})");
             return;

@@ -21,6 +21,7 @@ tar --numeric-owner --xattrs --xattrs-include='*' --acls -xJpf "$rootfs" -C "$wo
 install -d "$work/root/etc/apt/keyrings"
 gpg --batch --export > "$work/root/etc/apt/keyrings/microduck.gpg"
 echo 'deb [signed-by=/etc/apt/keyrings/microduck.gpg] copy:/mnt/microduck-debs ./' > "$work/root/etc/apt/sources.list.d/microduck.list"
+install -m 0644 tests/imu_ota.py "$work/root/var/tmp/imu_ota.py"
 install -m 0644 tools/ci/daemon-test.py "$work/root/var/tmp/microduck-daemon-test.py"
 systemd-nspawn -q --console=pipe --register=no -D "$work/root" --bind="$work/repo:/mnt/microduck-debs" \
     --setenv=DEBIAN_FRONTEND=noninteractive /bin/bash -se -- "$new" "$old" <<'TEST'
@@ -121,6 +122,8 @@ bash -c '
     check_comp robotctl right_ankle robotctl joint status right_a
     check_comp microduck-selftest --offline microduck-selftest --o
     check_comp microduck-asr-model cpu-paraformer microduck-asr-model cpu-p
+    check_comp at32-imuctl firmware at32-imuctl firm
+    check_comp at32-imuctl flash at32-imuctl fla
     check_comp at32-imuctl euler at32-imuctl set data = eu
 '
 test -r /etc/microduck/secrets.env.example

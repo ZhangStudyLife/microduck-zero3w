@@ -1,5 +1,7 @@
 """Exercise the three installed daemons as their service user in the Radxa rootfs."""
 import binascii
+import errno
+import fcntl
 from contextlib import ExitStack
 import json
 import os
@@ -15,6 +17,8 @@ import time
 import tty
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
+
+from imu_ota import BootPeer, TARGET, TCGETS2
 
 BASE = "http://127.0.0.1:8080"
 local_http = build_opener(ProxyHandler({}))
@@ -102,12 +106,16 @@ def pose(seq):
 
 
 class SerialPeer:
-    """The only MCU command needed for streaming is the status query."""
+    """A PTY running the IMU application and serial loader."""
     def __init__(self, path):
         self.master, self.slave = os.openpty()
         tty.setraw(self.slave)
         path.unlink(missing_ok=True)
         path.symlink_to(os.ttyname(self.slave))
+        self.boot = BootPeer(bytes(range(256)) * 224, "normal")
+        self.boot.app_baud = 2000000
+        self.installing = threading.Event()
+        self.slow_finish = True
         self.done = threading.Event()
         self.worker = threading.Thread(target=self.answer_queries)
         self.worker.start()
@@ -122,9 +130,21 @@ class SerialPeer:
                 size = 10 + pending[3]
                 request, pending = pending[:size], pending[size:]
                 seq, = struct.unpack_from("<I", request, 4)
-                assert request == frame(0x10, seq, b"\x01"), request.hex()
-                status = struct.pack("<4I", 1, 2000000, 1000, 1) + bytes(116)
-                os.write(self.master, frame(0x11, seq, b"\x01\x00" + status))
+                kind, payload = request[2], request[8:-2]
+                assert request == frame(kind, seq, payload)
+                baud, = struct.unpack_from("=I", fcntl.ioctl(self.slave, TCGETS2, bytes(44)), 36)
+                if not self.boot.loader and kind == 0x10 and payload == b"\x01":
+                    if baud != self.boot.app_baud:
+                        continue
+                    status = struct.pack("<4I", 1, baud, 1000, 1) + bytes(116)
+                    reply = frame(0x11, seq, b"\x01\x00" + status)
+                else:
+                    if self.slow_finish and self.boot.loader and kind == 0x20 and payload == b"\x04":
+                        self.installing.set()
+                        time.sleep(3)
+                    reply = self.boot.reply(kind, seq, payload, baud)
+                if reply:
+                    os.write(self.master, reply)
 
     def close(self):
         self.done.set()
@@ -183,6 +203,59 @@ def event_until(stream, predicate):
     raise AssertionError(status)
 
 
+def imu_post(action, body=b"{}", mime="application/json", origin=BASE, expected=200):
+    req = Request(BASE + "/api/imu/" + action, body, {"Origin": origin, "Content-Type": mime})
+    try:
+        response = local_http.open(req, timeout=2)
+    except HTTPError as err:
+        response = err
+    with response:
+        assert response.status == expected, (action, response.status, response.read())
+        return json.load(response)
+
+
+def check_flash(peer):
+    running = imu_post("firmware")
+    assert (running["size"], running["crc32"]) == peer.boot.active
+    image = peer.boot.image
+    package = struct.pack("<III", TARGET, len(image), peer.boot.crc) + image
+    mime = "application/octet-stream"
+    imu_post("flash", package, mime, origin="http://other.invalid", expected=403)
+    imu_post("flash", package, expected=415)
+    imu_post("flash", bytes(57357), mime, expected=400)
+    assert imu_post("flash", bytes(len(package)), mime, expected=422)["error"] == "package"
+    with local_http.open(BASE + "/api/events?module=imu", timeout=2) as events:
+        event_until(events, lambda s: s["online"])
+        assert imu_post("flash", package, mime)["ok"]
+        assert peer.installing.wait(5)
+        with seqpacket("imu", "state-1khz") as fast:
+            os.write(peer.master, pose(450))
+            assert not select.select([fast], [], [], 0.1)[0]
+        assert imu_post("save", b'{"confirm":true}', expected=409)["error"] == "busy"
+        assert imu_post("flash", package, mime, expected=409)["error"] == "busy"
+        snapshot = event_until(events, lambda s: s.get("flash", {}).get("written") == len(image))
+        assert snapshot["flash"]["stage"] == "flashing" and not snapshot["valid"]
+        while snapshot["flash"]["stage"] == "flashing":
+            snapshot = event_until(events, lambda s: True)
+            assert "flash" in snapshot, snapshot
+        assert snapshot["flash"]["stage"] == "verified"
+        event_until(events, lambda s: s["online"])
+        os.write(peer.master, pose(451))
+        event_until(events, lambda s: s.get("valid") and s["seq"] == 451)
+    running = imu_post("firmware")
+    assert (running["size"], running["crc32"]) == (len(image), peer.boot.crc)
+
+    peer.slow_finish = False
+    peer.boot.scenario = "wrong-running-crc"
+    with seqpacket("imu", "state") as state:
+        assert imu_post("flash", package, mime)["ok"]
+        fail = state_until(state, lambda s: s.get("flash", {}).get("stage") == "verify")
+        assert fail["flash"]["result"] == -1 and fail["flash"]["errno"] == errno.EPROTO
+        state_until(state, lambda s: s["online"])
+    peer.boot.scenario = "normal"
+
+
+
 def check_http():
     for path in ("/", "/static/view.css", "/static/view.js", "/static/scene.js"):
         with local_http.open(BASE + path, timeout=3) as reply:
@@ -213,6 +286,7 @@ def main():
             check_camera(tmp)
             check_imu(peer)
             check_http()
+            check_flash(peer)
             with seqpacket("imu", "state") as state:
                 peer.close()
                 peer = None
@@ -227,8 +301,8 @@ def main():
                 state_until(state, lambda s: s["valid"] and s["seq"] == 500)
             with local_http.open(BASE + "/api/events?module=cam", timeout=8) as cam_events, \
                  local_http.open(BASE + "/api/events?module=imu", timeout=8) as imu_events:
-                event_until(cam_events, lambda s: s["online"])
-                event_until(imu_events, lambda s: s["online"])
+                assert event_until(cam_events, lambda s: True)["online"]
+                assert event_until(imu_events, lambda s: True)["online"]
                 stop(cam)
                 stop(imu)
                 for stream in (cam_events, imu_events):

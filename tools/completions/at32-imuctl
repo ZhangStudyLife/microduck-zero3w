@@ -26,7 +26,7 @@ _at32_imuctl() {
     done
 
     if [[ -z $cmd ]]; then
-        mapfile -t COMPREPLY < <(compgen -W '--device --baud --help scan status watch debug save reinit set cal output timing temperature heater' -- "$cur")
+        mapfile -t COMPREPLY < <(compgen -W '--device --baud --help scan status watch debug save reinit set cal output timing temperature heater firmware flash' -- "$cur")
         return
     fi
 
@@ -61,6 +61,12 @@ _at32_imuctl() {
         heater)
             if ((COMP_CWORD == cmd_idx + 1)); then
                 mapfile -t COMPREPLY < <(compgen -W 'stop unlock start' -- "$cur")
+            fi
+            ;;
+        flash)
+            if ((COMP_CWORD == cmd_idx + 1)); then
+                compopt -o filenames 2>/dev/null || true
+                mapfile -t COMPREPLY < <(compgen -f -X '!*.imu' -- "$cur"; compgen -d -- "$cur")
             fi
             ;;
     esac

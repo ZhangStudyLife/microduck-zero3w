@@ -1,5 +1,6 @@
 #include <microduck/at32_imu.hpp>
 
+#include <algorithm>
 #include <asm/termbits.h>
 #include <cerrno>
 #include <chrono>
@@ -14,10 +15,19 @@
 namespace {
 using Clock = std::chrono::steady_clock;
 using Byte = std::uint8_t;
+constexpr unsigned boot_baud = 115200;
+constexpr unsigned app_bauds[] = {2000000, 1000000, 3000000, 6000000, boot_baud};
+constexpr Byte app_request = 0x10;
+constexpr Byte boot_request = 0x20;
+constexpr unsigned firmware_chunk = 128;
 
 std::uint32_t u32(const Byte* data) {
     return std::uint32_t(data[0]) | (std::uint32_t(data[1]) << 8) |
            (std::uint32_t(data[2]) << 16) | (std::uint32_t(data[3]) << 24);
+}
+
+void put_u32(Byte* data, std::uint32_t value) {
+    for (unsigned i = 0; i < 4; ++i) data[i] = Byte(value >> (8 * i));
 }
 
 float f32(const Byte* data) {
@@ -107,7 +117,7 @@ bool decode(const Byte* frame, At32ImuState& state) {
 
 struct At32Imu::Reply {
     std::uint32_t seq;
-    Byte op;
+    Byte type, op;
     Byte* data;
     std::size_t size;
     int result = -1;
@@ -152,8 +162,7 @@ bool At32Imu::rescan(At32ImuStatus& status) {
         errno = EBADF;
         return false;
     }
-    constexpr unsigned speeds[] = {2000000, 1000000, 3000000, 6000000, 115200};
-    for (const unsigned baud : speeds) {
+    for (const unsigned baud : app_bauds) {
         if (baud != baud_ && !set_baud(baud)) return false;
         At32ImuStatus candidate;
         const int result = query(candidate);
@@ -236,9 +245,10 @@ bool At32Imu::receive(Clock::time_point deadline, At32ImuState* state, Reply* re
                     if (observer_) observer_(observer_context_, sample, frame, size);
                 }
             }
-            if (reply && frame[2] == 0x11 && frame[3] >= 2 && frame[8] == reply->op &&
+            if (reply && frame[2] == reply->type && frame[3] >= 2 && frame[8] == reply->op &&
                 u32(frame + 4) == reply->seq) {
-                const std::size_t reply_size = frame[9] == 0 ? reply->size : 0;
+                // The bootloader always includes its state, even when it returns an error.
+                const std::size_t reply_size = frame[9] == 0 || reply->type == boot_request + 1 ? reply->size : 0;
                 if (frame[3] == reply_size + 2) {
                     reply->result = frame[9];
                     if (reply_size) std::memcpy(reply->data, frame + 10, reply_size);
@@ -258,13 +268,18 @@ bool At32Imu::receive(Clock::time_point deadline, At32ImuState* state, Reply* re
 
 int At32Imu::command(Byte op, const Byte* args, std::size_t args_size,
                      Byte* data, std::size_t data_size, int timeout_ms) {
+    return exchange(app_request, op, args, args_size, data, data_size, timeout_ms);
+}
+
+int At32Imu::exchange(Byte type, Byte op, const Byte* args, std::size_t args_size,
+                      Byte* data, std::size_t data_size, int timeout_ms) {
     if (fd_ < 0) {
         errno = EBADF;
         return -1;
     }
     const auto seq = ++command_seq_;
-    Byte frame[18] = {0xa5, 0x5a, 0x10, Byte(1 + args_size)};
-    for (int i = 0; i < 4; ++i) frame[4 + i] = Byte(seq >> (8 * i));
+    Byte frame[11 + 4 + firmware_chunk] = {0xa5, 0x5a, type, Byte(1 + args_size)};
+    put_u32(frame + 4, seq);
     frame[8] = op;
     if (args_size) std::memcpy(frame + 9, args, args_size);
     const auto crc = crc16(frame + 2, 7 + args_size);
@@ -286,7 +301,7 @@ int At32Imu::command(Byte op, const Byte* args, std::size_t args_size,
         sent += count;
     }
 
-    Reply reply{seq, op, data, data_size};
+    Reply reply{seq, Byte(type + 1), op, data, data_size};
     if (!receive(deadline, nullptr, &reply)) return -1;
     if (reply.result < 0) errno = EPROTO;
     return reply.result;
@@ -426,7 +441,152 @@ int At32Imu::save() {
     return command(0x05, nullptr, 0, nullptr, 0, 1000);
 }
 
+namespace {
+constexpr unsigned target = 0x32554d49;
+
+int protocol_error() {
+    errno = EPROTO;
+    return -1;
+}
+
+int find_application(At32Imu& imu, unsigned preferred, At32ImuFirmware& info) {
+    // Each supported speed is probed once, starting at the last known speed.
+    std::array<unsigned, std::size(app_bauds) + 1> speeds{preferred};
+    std::copy(std::begin(app_bauds), std::end(app_bauds), speeds.begin() + 1);
+    for (std::size_t i = 0; i < speeds.size(); ++i) {
+        if (i && speeds[i] == preferred) continue;
+        if (!imu.set_baud(speeds[i])) return -1;
+        const int rc = imu.firmware(info);
+        if (rc >= 0 || errno != ETIMEDOUT) return rc;
+    }
+    return -1;
+}
+}
+
+bool at32_package(const Byte* bytes, std::size_t length, At32ImuFirmware& info) {
+    if (length <= 12 || length > at32_package_limit || u32(bytes) != target ||
+        u32(bytes + 4) != length - 12) {
+        errno = EINVAL;
+        return false;
+    }
+    std::uint32_t crc = ~0u;
+    for (std::size_t i = 12; i < length; ++i) {
+        crc ^= bytes[i];
+        for (unsigned bit = 0; bit < 8; ++bit)
+            crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1)));
+    }
+    if (~crc != u32(bytes + 8)) {
+        errno = EBADMSG;
+        return false;
+    }
+    info = {u32(bytes + 4), ~crc};
+    return true;
+}
+
+int At32Imu::firmware(At32ImuFirmware& info) {
+    Byte reply[12];
+    const int rc = command(0x0d, nullptr, 0, reply, sizeof(reply));
+    if (rc) return rc;
+    if (u32(reply) != target) return protocol_error();
+    info = {u32(reply + 4), u32(reply + 8)};
+    return 0;
+}
+
+int At32Imu::enter_bootloader() {
+    const Byte key[] = {0x49, 0x55, 0x4c, 0x42};
+    return command(0x0c, key, sizeof(key), nullptr, 0, 400);
+}
+
+int At32Imu::boot_command(Byte op, const Byte* args, unsigned size, At32ImuBootState& state, int timeout_ms) {
+    Byte reply[24];
+    const int rc = exchange(boot_request, op, args, size, reply, sizeof(reply), timeout_ms);
+    if (rc < 0) return rc;
+    if (u32(reply) != target) return protocol_error();
+    state = {{u32(reply + 4), u32(reply + 8)}, {u32(reply + 16), u32(reply + 20)}, u32(reply + 12)};
+    return rc;
+}
+
+int At32Imu::boot_info(At32ImuBootState& state) {
+    return boot_command(1, nullptr, 0, state, 200);
+}
+
+int At32Imu::boot_begin(const At32ImuFirmware& image, At32ImuBootState& state) {
+    Byte args[12];
+    put_u32(args, target);
+    put_u32(args + 4, image.size);
+    put_u32(args + 8, image.crc);
+    return boot_command(2, args, sizeof(args), state, 800);
+}
+
+int At32Imu::boot_data(unsigned offset, const Byte* bytes, unsigned size, At32ImuBootState& state) {
+    if (!size || size > firmware_chunk) { errno = EINVAL; return -1; }
+    Byte args[4 + firmware_chunk];
+    put_u32(args, offset);
+    std::memcpy(args + 4, bytes, size);
+    return boot_command(3, args, 4 + size, state, 800);
+}
+
+int At32Imu::boot_finish(At32ImuBootState& state) {
+    return boot_command(4, nullptr, 0, state, 10000);
+}
+
+int At32Imu::boot_run(At32ImuBootState& state) {
+    return boot_command(5, nullptr, 0, state, 800);
+}
+
+int at32_flash(At32Imu& imu, unsigned preferred, const At32ImuFirmware& image,
+               const Byte* payload, const char*& stage, At32FlashProgress progress, void* context) {
+    const auto fail = [&](const char* step, int rc) {
+        stage = step;
+        imu.close(); // Preserves errno.
+        return rc;
+    };
+    At32ImuBootState boot;
+    At32ImuFirmware running;
+    if (!imu.set_baud(boot_baud)) return fail("baud", -1);
+    int rc = imu.boot_info(boot);
+    if (rc < 0 && errno == ETIMEDOUT) {
+        rc = find_application(imu, preferred, running);
+        if (rc) return fail("firmware", rc);
+        rc = imu.enter_bootloader();
+        if (rc) return fail("enter", rc);
+        if (!imu.set_baud(boot_baud)) return fail("baud", -1);
+        // The loader runs on 8 MHz HICK and checks up to 56 KiB (~600 ms) in ota_recover() before polling UART.
+        const auto boot_deadline = Clock::now() + std::chrono::milliseconds(1000);
+        do {
+            rc = imu.boot_info(boot);
+        } while (rc < 0 && errno == ETIMEDOUT && Clock::now() < boot_deadline);
+    }
+    if (rc) return fail("INFO", rc);
+    rc = imu.boot_begin(image, boot);
+    if (rc) return fail("BEGIN", rc);
+    if (boot.staged.size != image.size || boot.staged.crc != image.crc || boot.next > image.size ||
+        (boot.next != image.size && boot.next % 1024)) return fail("BEGIN", protocol_error());
+    if (progress) progress(context, boot.next);
+    while (boot.next < image.size) {
+        const unsigned offset = boot.next;
+        const unsigned count = std::min(firmware_chunk, image.size - offset);
+        rc = imu.boot_data(offset, payload + offset, count, boot);
+        if (rc) return fail("DATA", rc);
+        if (boot.next != offset + count) return fail("DATA", protocol_error());
+        if (progress && (boot.next % 1024 == 0 || boot.next == image.size)) progress(context, boot.next);
+    }
+    rc = imu.boot_finish(boot);
+    if (rc) return fail("FINISH", rc);
+    if (boot.active.size != image.size || boot.active.crc != image.crc) return fail("FINISH", protocol_error());
+    rc = imu.boot_run(boot);
+    if (rc) return fail("RUN", rc);
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    rc = find_application(imu, preferred, running);
+    if (rc) return fail("verify", rc);
+    if (running.size != image.size || running.crc != image.crc) return fail("verify", protocol_error());
+    stage = "verified";
+    return 0;
+}
+
 #ifdef AT32_IMU_CLI
+#include <fstream>
+#include <vector>
 #include <charconv>
 #include <cstdio>
 #include <string_view>
@@ -458,13 +618,14 @@ void print_status(const At32ImuState& state) {
 
 int usage(FILE* stream = stderr) {
     std::fputs(
-        "Usage: at32_imu [--device PATH] [--baud CURRENT] COMMAND\n"
+        "Usage: at32-imuctl [--device PATH] [--baud CURRENT] COMMAND\n"
         "J2/IMU1: /dev/ttyS3 (default); J4/IMU2: /dev/ttyS5.\n"
         "Commands: scan | status | watch | debug | save | reinit\n"
         "          set [baud=N] [rate=N] [data=GROUPS]\n"
         "          cal gyro|accel|capture|solve|cancel|status|params\n"
         "          output on|off | timing 0..13|reset | temperature\n"
         "          heater stop|unlock | heater start TARGET_C OFFSET_TENTHS\n"
+        "          firmware | flash FIRMWARE.imu\n"
         "Groups: euler,quat,raw,filtered (comma-separated), or all\n"
         "Default current baud: 2000000. Save writes both settings and calibration to Flash.\n",
         stream);
@@ -647,9 +808,49 @@ int main(int argc, char** argv) {
     if (argc < 2) return usage();
 
     const std::string_view op = argv[1];
+    if (op == "flash") {
+        if (argc != 3) return usage();
+        std::ifstream file(argv[2], std::ios::binary | std::ios::ate);
+        if (!file) return report(-1, argv[2]);
+        const std::streamoff length = file.tellg();
+        if (length <= 12 || length > at32_package_limit) { std::fputs("Invalid package size\n", stderr); return 1; }
+        std::vector<Byte> bytes(length);
+        file.seekg(0);
+        if (!file.read(reinterpret_cast<char*>(bytes.data()), length)) {
+            std::fprintf(stderr, "Could not read complete package: %s\n", argv[2]);
+            return 1;
+        }
+        At32ImuFirmware image;
+        if (!at32_package(bytes.data(), bytes.size(), image)) return report(-1, "IMU package header/CRC32");
+        if (!imu.open(device, boot_baud)) return report(-1, device);
+        auto progress = [](void* ctx, unsigned written) {
+            std::printf("IMU firmware transfer: %u/%u bytes\n", written, static_cast<At32ImuFirmware*>(ctx)->size);
+            std::fflush(stdout);
+        };
+        const char* stage;
+        const int rc = at32_flash(imu, baud, image, bytes.data() + 12, stage, progress, &image);
+        if (rc) {
+            if (rc == 8) std::fputs("Install the factory HEX over SWD first\n", stderr);
+            if (rc > 0) {
+                std::fprintf(stderr, "%s: MCU result %d\n", stage, rc);
+                return 1;
+            }
+            return report(-1, stage);
+        }
+        std::printf("IMU firmware verified: size=%u crc32=%08x\n", image.size, image.crc);
+        return 0;
+    }
     if (!imu.open(device, baud)) return report(-1, device);
     if (argc == 2) {
         if (op == "status" || op == "watch") return telemetry(imu, op == "watch");
+        if (op == "firmware") {
+            At32ImuFirmware info;
+            const int rc = imu.firmware(info);
+            if (rc == 8) std::fputs("Install the factory HEX over SWD first\n", stderr);
+            if (rc) return report(rc, "firmware");
+            std::printf("size=%u crc32=%08x\n", info.size, info.crc);
+            return 0;
+        }
         if (op == "debug") return debug(imu);
         if (op == "save") {
             if (report(imu.save(), "save")) return 1;
