@@ -41,6 +41,19 @@ const dom = {
   calProgress: $("cal-progress"),
   calNotice: $("cal-notice"),
   calParams: $("cal-params"),
+  firmwareId: $("firmware-id"),
+  firmwareSize: $("firmware-size"),
+  firmwareCrc: $("firmware-crc"),
+  flashDrop: $("flash-drop"),
+  flashFile: $("flash-file"),
+  flashFileName: $("flash-file-name"),
+  flashFileMeta: $("flash-file-meta"),
+  flashPickTag: $("flash-pick-tag"),
+  flashProgressWrap: $("flash-progress-wrap"),
+  flashProgress: $("flash-progress"),
+  flashPct: $("flash-pct"),
+  flashState: $("flash-state"),
+  flashNotice: $("flash-notice"),
   rumbleLeft: $("rumble-left"),
   rumbleRight: $("rumble-right"),
   rumbleLeftOut: $("rumble-left-out"),
@@ -50,6 +63,8 @@ const dom = {
   imuButtons: Array.from(document.querySelectorAll("[data-imu]")),
   calButtons: Array.from(document.querySelectorAll("[data-cal]")),
   maskInputs: Array.from(document.querySelectorAll("[data-mask]")),
+  rawRows: [$("raw-gyro-row"), $("raw-accel-row")],
+  filteredRows: [$("filtered-gyro-row"), $("filtered-accel-row")],
   rawCells: Array.from({ length: 6 }, (_, i) => $("raw-" + i)),
   filteredCells: Array.from({ length: 6 }, (_, i) => $("filtered-" + i))
 };
@@ -59,6 +74,11 @@ const setText = (el, value) => {
   if (el.textContent !== s) el.textContent = s;
 };
 const format = (value, digits = 3) => Number.isFinite(value) ? value.toFixed(digits) : "—";
+const formatAxis = value => {
+  if (!Number.isFinite(value)) return "—";
+  const clean = Math.abs(value) < 0.0005 ? 0 : value;
+  return (clean < 0 ? "" : "+") + clean.toFixed(3);
+};
 const ms = value => Number.isFinite(value) && value >= 0 ? Math.round(value) + " ms" : "— ms";
 
 const padKeys = ["A", "B", "X", "Y", "LB", "RB", "VIEW", "MENU", "L3", "R3", "LOGO"];
@@ -101,6 +121,10 @@ let imuDisplayQ = null;
 let imuRaf = 0;
 let imuLastTs = 0;
 const imuSize = { w: 0, h: 0 };
+let sixAxisTs = 0;
+let sixAxisSig = "";
+let selectedFlashFile = null;
+let lastFlashKey = "";
 
 let configKey = "";
 let configDirty = false;
@@ -311,29 +335,82 @@ function updateCalibration(status) {
   if (dom.calProgress.value !== pct) dom.calProgress.value = pct;
 }
 
+const validFlashFile = file => !!file && file.size > 12 && file.size <= 57356;
+
+function setFirmwareInfo(info) {
+  const loaded = !!info;
+  dom.firmwareId.classList.toggle("loaded", loaded);
+  setText(dom.firmwareSize, loaded ? info.size + " B" : "—");
+  setText(dom.firmwareCrc, loaded ? info.crc32.toString(16).padStart(8, "0") : "—");
+}
+
+function setFlashFile(file) {
+  selectedFlashFile = file || null;
+  const has = !!selectedFlashFile;
+  const valid = validFlashFile(selectedFlashFile);
+  dom.flashDrop.classList.toggle("has-file", has && valid);
+  dom.flashDrop.classList.toggle("invalid", has && !valid);
+  if (!has) {
+    setText(dom.flashFileName, "选择 .imu 固件包");
+    setText(dom.flashFileMeta, "点击或拖拽至此 · ≤ 56 KB");
+    setText(dom.flashPickTag, "选择");
+  } else {
+    setText(dom.flashFileName, selectedFlashFile.name);
+    setText(dom.flashFileMeta, `${selectedFlashFile.size} B${valid ? "" : " · 大小无效"}`);
+    setText(dom.flashPickTag, "更换");
+    notify(dom.flashNotice, valid ? "" : "升级包大小无效", !valid);
+  }
+  setControls();
+}
+
 function renderImu(packet) {
   imuState = packet;
   imuReady = true;
   const flash = packet.flash;
+  const flashKey = flash ? `${flash.stage}|${flash.result}|${flash.errno}` : "";
+  if (flashKey !== lastFlashKey) {
+    lastFlashKey = flashKey;
+    if (flash?.stage && flash.stage !== "idle") notify(dom.flashNotice, "");
+  }
   let message = "";
+  let flashStateKind = "";
+  let flashPct = 0;
+  let flashPctText = "";
   if (flash?.stage === "flashing") {
-    setText($("firmware-id"), "—");
-    message = `升级中 ${flash.written} / ${flash.total} 字节`;
+    setFirmwareInfo(null);
+    flashStateKind = "active";
+    flashPct = flash.total > 0 ? Math.min(100, Math.round(100 * flash.written / flash.total)) : 0;
+    flashPctText = flash.total > 0 ? flashPct + "%" : "";
+    message = `升级中 · ${flash.written} / ${flash.total} B`;
   } else if (flash?.stage === "verified") {
+    flashStateKind = "ok";
+    flashPct = 100;
+    flashPctText = "100%";
     message = "升级完成，运行固件已核对";
   } else if (flash?.result) {
+    flashStateKind = "error";
+    flashPct = flash.total > 0 ? Math.min(100, Math.round(100 * flash.written / flash.total)) : 0;
     if (flash.result === 8) message = "旧固件需先通过 SWD 安装 Bootloader";
     else if (flash.errno === 110) message = `${flash.stage} 应答超时，可重新提交同一升级包`;
     else message = `${flash.stage} 失败 · ${flash.result > 0 ? "MCU " + flash.result : "errno " + flash.errno}`;
   }
-  setText($("flash-state"), message);
+  dom.flashProgressWrap.hidden = !message;
+  if (message) {
+    dom.flashProgressWrap.dataset.state = flashStateKind;
+    setText(dom.flashState, message);
+    setText(dom.flashPct, flashPctText);
+    const showBar = flashStateKind !== "error" || flashPct > 0;
+    dom.flashProgress.hidden = !showBar;
+    if (showBar && dom.flashProgress.value !== flashPct) dom.flashProgress.value = flashPct;
+  }
   const fresh = packet.online && packet.age_ms >= 0 && packet.age_ms <= 200;
   const q = fresh && packet.valid ? scenes.toQuaternion(packet) : null;
   imuTargetQ = q;
   scheduleImuDraw();
 
   let note = "";
-  if (packet.pending) note = "配置待确认，请扫描";
+  if (flash?.stage === "flashing") note = "固件升级中";
+  else if (packet.pending) note = "配置待确认，请扫描";
   else if (!packet.online) note = "等待连接";
   else if (!fresh) note = "数据超时";
   else if (packet.sensor_error || (packet.flags & 32)) note = "传感器异常";
@@ -341,7 +418,8 @@ function renderImu(packet) {
   else if (!packet.valid) note = "姿态无效";
   else if (!q) note = "未启用姿态输出";
 
-  const statusText = !packet.online ? (packet.pending ? "待确认" : "离线") :
+  const statusText = flash?.stage === "flashing" ? "升级中" :
+    !packet.online ? (packet.pending ? "待确认" : "离线") :
     !fresh ? "超时" : packet.valid ? "在线" : "姿态无效";
   setHeaderStatus(statusText, !!(fresh && packet.valid), packet.age_ms);
 
@@ -354,9 +432,19 @@ function renderImu(packet) {
   setText(dom.yaw, format(angles?.[2], 2));
   setText(dom.imuSeq, fresh && packet.mask ? "# " + packet.seq : "# —");
 
-  for (let i = 0; i < 6; i++) {
-    setText(dom.rawCells[i], format(fresh ? packet.raw?.[i] : undefined));
-    setText(dom.filteredCells[i], format(fresh ? packet.filtered?.[i] : undefined));
+  const now = performance.now();
+  const hasRaw = !!(fresh && packet.raw);
+  const hasFiltered = !!(fresh && packet.filtered);
+  const nextSixSig = (hasRaw ? 1 : 0) | (hasFiltered ? 2 : 0);
+  if (nextSixSig !== sixAxisSig || now - sixAxisTs >= 125) {
+    sixAxisSig = nextSixSig;
+    sixAxisTs = now;
+    for (const row of dom.rawRows) row.classList.toggle("dimmed", !hasRaw);
+    for (const row of dom.filteredRows) row.classList.toggle("dimmed", !hasFiltered);
+    for (let i = 0; i < 6; i++) {
+      setText(dom.rawCells[i], formatAxis(hasRaw ? packet.raw[i] : undefined));
+      setText(dom.filteredCells[i], formatAxis(hasFiltered ? packet.filtered[i] : undefined));
+    }
   }
 
   const s = packet.status;
@@ -376,16 +464,19 @@ function renderImu(packet) {
 function setControls() {
   $("cam-apply").disabled = $("cam-save").disabled = busy.cam || !camState.presets;
   const s = imuState.status;
-  const sig = `${busy.gamepad}|${gamepadState.online}|${busy.imu}|${imuState.flash?.stage}|${imuState.online}|${s?.cal_mode}|${s?.cal_state}|${s?.poses}`;
+  const flashReady = validFlashFile(selectedFlashFile);
+  const sig = `${busy.gamepad}|${gamepadState.online}|${busy.imu}|${imuState.flash?.stage}|${imuState.online}|${flashReady}|${s?.cal_mode}|${s?.cal_state}|${s?.poses}`;
   if (sig === lastControlSig) return;
   lastControlSig = sig;
 
   const padDisabled = busy.gamepad || !gamepadState.online;
   for (const btn of dom.rumbleButtons) btn.disabled = padDisabled;
 
-  for (const btn of dom.imuButtons)
+  for (const btn of dom.imuButtons) {
+    const action = btn.dataset.imu;
     btn.disabled = busy.imu || imuState.flash?.stage === "flashing" ||
-      (!["scan", "flash"].includes(btn.dataset.imu) && !imuState.online);
+      (action === "flash" ? !flashReady : (action !== "scan" && !imuState.online));
+  }
 
   const phase = s?.cal_state;
   const working = phase >= 1 && phase <= 4;
@@ -1526,6 +1617,8 @@ function stopStream() {
   cancelAnimationFrame(imuRaf);
   padRaf = imuRaf = padLastTs = imuLastTs = 0;
   imuDisplayQ = null;
+  sixAxisSig = "";
+  sixAxisTs = 0;
 }
 
 function startStream() {
@@ -1632,16 +1725,32 @@ $("config-form").addEventListener("submit", async event => {
 });
 
 document.querySelector('[data-imu="firmware"]').addEventListener("click", async () => {
-  const result = await command("imu", "firmware", {}, $("flash-notice"), "已读取运行固件");
-  setText($("firmware-id"), result ? `${result.size} 字节 · CRC32 ${result.crc32.toString(16).padStart(8, "0")}` : "—");
+  const result = await command("imu", "firmware", {}, dom.flashNotice, "已读取运行固件");
+  setFirmwareInfo(result);
+});
+dom.flashFile.addEventListener("click", () => { dom.flashFile.value = ""; });
+dom.flashFile.addEventListener("change", () => setFlashFile(dom.flashFile.files[0]));
+dom.flashDrop.addEventListener("dragover", event => {
+  event.preventDefault();
+  dom.flashDrop.classList.add("dragging");
+});
+dom.flashDrop.addEventListener("dragleave", event => {
+  if (!dom.flashDrop.contains(event.relatedTarget))
+    dom.flashDrop.classList.remove("dragging");
+});
+dom.flashDrop.addEventListener("drop", event => {
+  event.preventDefault();
+  dom.flashDrop.classList.remove("dragging");
+  const file = event.dataTransfer?.files?.[0];
+  if (file) setFlashFile(file);
 });
 $("flash-form").addEventListener("submit", async event => {
   event.preventDefault();
-  const file = $("flash-file").files[0];
-  if (!file) return;
-  if (file.size <= 12 || file.size > 57356) return notify($("flash-notice"), "升级包大小无效", true);
-  setText($("firmware-id"), "—");
-  await command("imu", "flash", file, $("flash-notice"), "升级请求已受理");
+  const file = selectedFlashFile || dom.flashFile.files[0];
+  if (!file) return notify(dom.flashNotice, "请先选择 .imu 升级包", true);
+  if (!validFlashFile(file)) return notify(dom.flashNotice, "升级包大小无效", true);
+  setFirmwareInfo(null);
+  await command("imu", "flash", file, dom.flashNotice, "升级请求已受理");
 });
 
 document.querySelector('[data-imu="scan"]').addEventListener("click", async () => {

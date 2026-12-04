@@ -576,28 +576,93 @@ button.ghost:hover:not(:disabled) {
   font-size: .85rem;
 }
 
-.table-wrap {
-  overflow-x: auto;
-  padding: 2px 16px 6px;
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
 }
 
-table {
-  width: 100%;
-  border-collapse: collapse;
+.six-axis-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.six-group {
+  padding: 10px 16px 12px;
+  min-width: 0;
+}
+
+.six-group + .six-group {
+  border-left: 1px solid var(--line);
+}
+
+.six-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  font-size: .74rem;
+  font-weight: 600;
+  color: var(--muted);
+  letter-spacing: .02em;
+}
+
+.six-table {
+  display: grid;
+}
+
+.six-row {
+  display: grid;
+  grid-template-columns: 34px repeat(3, minmax(0, 1fr));
+  align-items: baseline;
+  gap: 0 8px;
+  padding: 7px 0;
+}
+
+.six-head {
+  padding: 0 0 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.six-row + .six-row:not(.six-head) {
+  border-top: 1px solid var(--line);
+}
+
+.six-head + .six-row {
+  border-top: 0;
+}
+
+.six-head .axis-tag {
   text-align: right;
-  font: .8rem var(--mono);
-  font-variant-numeric: tabular-nums;
+  font: 600 .72rem var(--mono);
+  letter-spacing: .02em;
+  opacity: .88;
 }
 
-th, td {
-  padding: 9px 6px;
+.six-label {
+  font-size: .76rem;
+  color: var(--muted);
   white-space: nowrap;
 }
 
-thead { border-bottom: 1px solid var(--line); }
-tbody tr + tr { border-top: 1px solid var(--line); }
-th { color: var(--dim); font-weight: 500; }
-th:first-child { text-align: left; color: var(--muted); font-family: inherit; }
+.six-val {
+  text-align: right;
+  font-size: .82rem;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.six-row.dimmed .six-label,
+.six-row.dimmed .six-val {
+  color: var(--dim);
+}
 
 /* Balanced 4x2 Diagnostics Grid */
 .diag-grid {
@@ -670,6 +735,209 @@ progress::-webkit-progress-bar { background: #1e232c; border-radius: 99px; }
 progress::-webkit-progress-value { background: var(--accent); border-radius: 99px; transition: width .2s ease; }
 progress::-moz-progress-bar { background: var(--accent); border-radius: 99px; }
 
+/* Firmware OTA */
+.fw-form {
+  gap: 11px;
+}
+
+.fw-meta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  background: var(--well);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  overflow: hidden;
+}
+
+.fw-meta div {
+  display: grid;
+  gap: 3px;
+  padding: 8px 10px;
+  min-width: 0;
+}
+
+.fw-meta div + div {
+  border-left: 1px solid var(--line);
+}
+
+.fw-meta dt {
+  font-size: .7rem;
+  color: var(--dim);
+}
+
+.fw-meta dd {
+  font-size: .79rem;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fw-meta.loaded dd {
+  color: var(--text);
+}
+
+.fw-drop {
+  position: relative;
+  display: grid;
+  grid-template-columns: 30px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 11px;
+  border-radius: 10px;
+  background: var(--well);
+  border: 1px dashed var(--line-strong);
+  cursor: pointer;
+  transition: border-color .16s ease, background .16s ease;
+}
+
+.fw-drop:hover,
+.fw-drop.dragging {
+  border-color: rgba(59, 227, 174, 0.5);
+  background: rgba(59, 227, 174, 0.045);
+}
+
+.fw-drop:focus-within {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.fw-drop.has-file {
+  border-style: solid;
+  border-color: rgba(59, 227, 174, 0.34);
+  background: rgba(59, 227, 174, 0.04);
+}
+
+.fw-drop.invalid {
+  border-style: solid;
+  border-color: rgba(243, 181, 104, 0.45);
+  background: rgba(243, 181, 104, 0.05);
+}
+
+.fw-drop-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+  background: var(--panel-elev);
+  border: 1px solid var(--line);
+  color: var(--muted);
+  transition: color .16s ease, border-color .16s ease, background .16s ease;
+}
+
+.fw-drop:hover .fw-drop-icon,
+.fw-drop.dragging .fw-drop-icon,
+.fw-drop.has-file .fw-drop-icon {
+  color: var(--accent);
+  border-color: rgba(59, 227, 174, 0.28);
+  background: var(--accent-soft);
+}
+
+.fw-drop.invalid .fw-drop-icon {
+  color: var(--amber);
+  border-color: rgba(243, 181, 104, 0.35);
+  background: var(--amber-soft);
+}
+
+.fw-drop-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+.fw-drop-copy strong {
+  font-size: .79rem;
+  font-weight: 550;
+  color: var(--text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fw-drop-copy small {
+  font-size: .7rem;
+  color: var(--muted);
+  opacity: .82;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fw-drop.invalid .fw-drop-copy small {
+  color: var(--amber);
+}
+
+.fw-drop-tag {
+  padding: 3px 8px;
+  border-radius: 6px;
+  font-size: .72rem;
+  font-weight: 550;
+  color: var(--muted);
+  background: var(--panel-elev);
+  border: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.fw-drop:hover .fw-drop-tag {
+  color: var(--text);
+  border-color: var(--line-strong);
+}
+
+.fw-submit:not(:disabled) {
+  color: var(--accent);
+  border-color: rgba(59, 227, 174, 0.34);
+  background: rgba(59, 227, 174, 0.08);
+}
+
+.fw-submit:hover:not(:disabled) {
+  background: rgba(59, 227, 174, 0.14);
+  border-color: rgba(59, 227, 174, 0.52);
+}
+
+.fw-progress {
+  display: grid;
+  gap: 7px;
+  padding: 9px 10px;
+  border-radius: 9px;
+  background: var(--well);
+  border: 1px solid var(--line);
+}
+
+.fw-progress-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: .76rem;
+}
+
+.fw-progress output {
+  color: var(--text);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.fw-progress[data-state="ok"] output {
+  color: var(--accent);
+}
+
+.fw-progress[data-state="error"] {
+  border-color: rgba(243, 181, 104, 0.32);
+}
+
+.fw-progress[data-state="error"] output {
+  color: var(--amber);
+}
+
+.fw-progress[data-state="error"] progress::-webkit-progress-value {
+  background: var(--amber);
+}
+
+.fw-progress[data-state="error"] progress::-moz-progress-bar {
+  background: var(--amber);
+}
+
 /* Dialog */
 dialog {
   width: min(360px, calc(100vw - 32px));
@@ -719,6 +987,11 @@ dialog .actions { justify-content: flex-end; }
 .cam-viewport .viewport-note { top: 50%; bottom: auto; transform: translateY(-50%); }
 .cam-toolbar { padding: 12px; }
 #cam-h264-opts { display: grid; gap: 12px; }
+
+@media (max-width: 1020px) {
+  .six-axis-grid { grid-template-columns: minmax(0, 1fr); }
+  .six-group + .six-group { border-left: 0; border-top: 1px solid var(--line); }
+}
 
 @media (max-width: 860px) {
   .layout { grid-template-columns: minmax(0, 1fr) 268px; gap: 12px; }

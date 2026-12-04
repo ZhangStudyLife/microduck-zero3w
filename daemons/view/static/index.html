@@ -115,32 +115,60 @@
               <h2>六轴</h2>
               <span class="mono dim" id="imu-seq"># —</span>
             </div>
-            <div class="table-wrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th scope="col"></th>
-                    <th scope="col">Gx</th>
-                    <th scope="col">Gy</th>
-                    <th scope="col">Gz</th>
-                    <th scope="col">Ax</th>
-                    <th scope="col">Ay</th>
-                    <th scope="col">Az</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr>
-                    <th scope="row">原始</th>
-                    <td id="raw-0">—</td><td id="raw-1">—</td><td id="raw-2">—</td>
-                    <td id="raw-3">—</td><td id="raw-4">—</td><td id="raw-5">—</td>
-                  </tr>
-                  <tr>
-                    <th scope="row">滤波</th>
-                    <td id="filtered-0">—</td><td id="filtered-1">—</td><td id="filtered-2">—</td>
-                    <td id="filtered-3">—</td><td id="filtered-4">—</td><td id="filtered-5">—</td>
-                  </tr>
-                </tbody>
-              </table>
+            <div class="six-axis-grid">
+              <div class="six-group">
+                <div class="six-group-head">
+                  <span>陀螺仪</span>
+                  <span class="mono dim">°/s</span>
+                </div>
+                <div class="six-table" role="table" aria-label="陀螺仪六轴数据">
+                  <div class="six-row six-head" role="row">
+                    <span role="columnheader"></span>
+                    <span role="columnheader" class="axis-tag x-axis">Gx</span>
+                    <span role="columnheader" class="axis-tag y-axis">Gy</span>
+                    <span role="columnheader" class="axis-tag z-axis">Gz</span>
+                  </div>
+                  <div class="six-row dimmed" id="raw-gyro-row" role="row">
+                    <span class="six-label" role="rowheader">原始</span>
+                    <span class="six-val mono" id="raw-0" role="cell">—</span>
+                    <span class="six-val mono" id="raw-1" role="cell">—</span>
+                    <span class="six-val mono" id="raw-2" role="cell">—</span>
+                  </div>
+                  <div class="six-row dimmed" id="filtered-gyro-row" role="row">
+                    <span class="six-label" role="rowheader">滤波</span>
+                    <span class="six-val mono" id="filtered-0" role="cell">—</span>
+                    <span class="six-val mono" id="filtered-1" role="cell">—</span>
+                    <span class="six-val mono" id="filtered-2" role="cell">—</span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="six-group">
+                <div class="six-group-head">
+                  <span>加速度计</span>
+                  <span class="mono dim">g</span>
+                </div>
+                <div class="six-table" role="table" aria-label="加速度计六轴数据">
+                  <div class="six-row six-head" role="row">
+                    <span role="columnheader"></span>
+                    <span role="columnheader" class="axis-tag x-axis">Ax</span>
+                    <span role="columnheader" class="axis-tag y-axis">Ay</span>
+                    <span role="columnheader" class="axis-tag z-axis">Az</span>
+                  </div>
+                  <div class="six-row dimmed" id="raw-accel-row" role="row">
+                    <span class="six-label" role="rowheader">原始</span>
+                    <span class="six-val mono" id="raw-3" role="cell">—</span>
+                    <span class="six-val mono" id="raw-4" role="cell">—</span>
+                    <span class="six-val mono" id="raw-5" role="cell">—</span>
+                  </div>
+                  <div class="six-row dimmed" id="filtered-accel-row" role="row">
+                    <span class="six-label" role="rowheader">滤波</span>
+                    <span class="six-val mono" id="filtered-3" role="cell">—</span>
+                    <span class="six-val mono" id="filtered-4" role="cell">—</span>
+                    <span class="six-val mono" id="filtered-5" role="cell">—</span>
+                  </div>
+                </div>
+              </div>
             </div>
           </section>
 
@@ -164,19 +192,6 @@
         </div>
 
         <aside class="column">
-          <section class="panel">
-            <div class="panel-head"><h2>IMU 固件</h2>
-              <button type="button" class="ghost" data-imu="firmware">查询固件</button>
-            </div>
-            <p id="firmware-id" class="mono">—</p>
-            <form class="form" id="flash-form">
-              <label class="field"><span>升级包</span><input type="file" id="flash-file" accept=".imu" required></label>
-              <button type="submit" data-imu="flash">升级固件</button>
-              <p class="notice" id="flash-notice" role="status"></p>
-              <output id="flash-state"></output>
-            </form>
-          </section>
-
           <section class="panel">
             <div class="panel-head">
               <h2>配置</h2>
@@ -224,6 +239,43 @@
               <p class="notice" id="cal-notice" role="status"></p>
             </div>
             <pre class="details" id="cal-params" hidden></pre>
+          </section>
+
+          <section class="panel fw-panel">
+            <div class="panel-head">
+              <h2>固件</h2>
+              <button type="button" class="ghost" data-imu="firmware">查询</button>
+            </div>
+            <form class="form fw-form" id="flash-form">
+              <dl class="fw-meta" id="firmware-id" aria-label="当前运行固件">
+                <div><dt>镜像大小</dt><dd class="mono" id="firmware-size">—</dd></div>
+                <div><dt>CRC32</dt><dd class="mono" id="firmware-crc">—</dd></div>
+              </dl>
+              <label class="fw-drop" id="flash-drop">
+                <input type="file" id="flash-file" accept=".imu" class="sr-only">
+                <span class="fw-drop-icon" aria-hidden="true">
+                  <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M10 13V4"/>
+                    <path d="M6.5 7.5 10 4l3.5 3.5"/>
+                    <path d="M4 13.5v1.5a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1v-1.5"/>
+                  </svg>
+                </span>
+                <span class="fw-drop-copy">
+                  <strong id="flash-file-name">选择 .imu 固件包</strong>
+                  <small class="mono" id="flash-file-meta">点击或拖拽至此 · ≤ 56 KB</small>
+                </span>
+                <span class="fw-drop-tag" id="flash-pick-tag">选择</span>
+              </label>
+              <button type="submit" class="fw-submit" data-imu="flash">升级固件</button>
+              <div class="fw-progress" id="flash-progress-wrap" hidden>
+                <div class="fw-progress-head">
+                  <output id="flash-state"></output>
+                  <span class="mono dim" id="flash-pct"></span>
+                </div>
+                <progress id="flash-progress" value="0" max="100" aria-label="固件升级进度"></progress>
+              </div>
+              <p class="notice" id="flash-notice" role="status"></p>
+            </form>
           </section>
         </aside>
       </div>
