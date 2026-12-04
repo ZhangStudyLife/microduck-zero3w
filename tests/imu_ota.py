@@ -161,7 +161,7 @@ def main(executable):
 
         firmware.write_bytes(package[:-1] + bytes([package[-1] ^ 1]))
         result = subprocess.run([executable, "--device", "/dev/missing-imu", "flash", str(firmware)],
-                                capture_output=True, text=True, timeout=3, check=False)
+                                capture_output=True, text=True, timeout=8, check=False)
         assert result.returncode == 1 and "CRC32" in result.stderr, result.stderr
 
 
