@@ -5,7 +5,6 @@ const $ = id => document.getElementById(id);
 // Cache frequently updated DOM nodes once
 const dom = {
   activeLink: $("active-link"),
-  activeAge: $("active-age"),
   padCanvas: $("pad-canvas"),
   padPressed: $("pad-pressed"),
   padPaired: $("pad-paired"),
@@ -74,12 +73,12 @@ const setText = (el, value) => {
   if (el.textContent !== s) el.textContent = s;
 };
 const format = (value, digits = 3) => Number.isFinite(value) ? value.toFixed(digits) : "—";
-const formatAxis = value => {
+const formatSigned = (value, digits = 3) => {
   if (!Number.isFinite(value)) return "—";
-  const clean = Math.abs(value) < 0.0005 ? 0 : value;
-  return (clean < 0 ? "" : "+") + clean.toFixed(3);
+  const eps = 0.5 * Math.pow(10, -digits);
+  const clean = Math.abs(value) < eps ? 0 : value;
+  return (clean < 0 ? "" : "+") + clean.toFixed(digits);
 };
-const ms = value => Number.isFinite(value) && value >= 0 ? Math.round(value) + " ms" : "— ms";
 
 const padKeys = ["A", "B", "X", "Y", "LB", "RB", "VIEW", "MENU", "L3", "R3", "LOGO"];
 const allPadInputs = [...padKeys, "UP", "DOWN", "LEFT", "RIGHT"];
@@ -121,8 +120,6 @@ let imuDisplayQ = null;
 let imuRaf = 0;
 let imuLastTs = 0;
 const imuSize = { w: 0, h: 0 };
-let sixAxisTs = 0;
-let sixAxisSig = "";
 let selectedFlashFile = null;
 let lastFlashKey = "";
 
@@ -133,10 +130,9 @@ const tabs = ["gamepad", "imu", "cam", "voice"];
 const hashTab = () => tabs.includes(location.hash.slice(1)) ? location.hash.slice(1) : "gamepad";
 const busy = { gamepad: false, imu: false, cam: false, voice: false };
 
-function setHeaderStatus(name, online, ageMs) {
+function setHeaderStatus(name, online) {
   dom.activeLink.classList.toggle("live", online);
   setText(dom.activeLink.lastElementChild, name);
-  setText(dom.activeAge, typeof ageMs === "string" ? ageMs : ms(ageMs));
 }
 
 function notify(el, message, error = false) {
@@ -427,24 +423,18 @@ function renderImu(packet) {
   if (note) setText(dom.poseNote, note);
 
   const angles = q ? scenes.euler(packet, q) : null;
-  setText(dom.roll, format(angles?.[0], 2));
-  setText(dom.pitch, format(angles?.[1], 2));
-  setText(dom.yaw, format(angles?.[2], 2));
+  setText(dom.roll, formatSigned(angles?.[0], 2));
+  setText(dom.pitch, formatSigned(angles?.[1], 2));
+  setText(dom.yaw, formatSigned(angles?.[2], 2));
   setText(dom.imuSeq, fresh && packet.mask ? "# " + packet.seq : "# —");
 
-  const now = performance.now();
   const hasRaw = !!(fresh && packet.raw);
   const hasFiltered = !!(fresh && packet.filtered);
-  const nextSixSig = (hasRaw ? 1 : 0) | (hasFiltered ? 2 : 0);
-  if (nextSixSig !== sixAxisSig || now - sixAxisTs >= 125) {
-    sixAxisSig = nextSixSig;
-    sixAxisTs = now;
-    for (const row of dom.rawRows) row.classList.toggle("dimmed", !hasRaw);
-    for (const row of dom.filteredRows) row.classList.toggle("dimmed", !hasFiltered);
-    for (let i = 0; i < 6; i++) {
-      setText(dom.rawCells[i], formatAxis(hasRaw ? packet.raw[i] : undefined));
-      setText(dom.filteredCells[i], formatAxis(hasFiltered ? packet.filtered[i] : undefined));
-    }
+  for (const row of dom.rawRows) row.classList.toggle("dimmed", !hasRaw);
+  for (const row of dom.filteredRows) row.classList.toggle("dimmed", !hasFiltered);
+  for (let i = 0; i < 6; i++) {
+    setText(dom.rawCells[i], formatSigned(hasRaw ? packet.raw[i] : undefined, 3));
+    setText(dom.filteredCells[i], formatSigned(hasFiltered ? packet.filtered[i] : undefined, 3));
   }
 
   const s = packet.status;
@@ -1617,8 +1607,6 @@ function stopStream() {
   cancelAnimationFrame(imuRaf);
   padRaf = imuRaf = padLastTs = imuLastTs = 0;
   imuDisplayQ = null;
-  sixAxisSig = "";
-  sixAxisTs = 0;
 }
 
 function startStream() {

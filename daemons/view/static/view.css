@@ -1007,7 +1007,6 @@ dialog .actions { justify-content: flex-end; }
   }
   .brand span:last-child { display: none; }
   .tabs { justify-self: center; }
-  .header-status .dim { display: none; }
   .layout { grid-template-columns: minmax(0, 1fr); }
   .pad-viewport { height: clamp(235px, 64vw, 360px); }
   .imu-viewport { height: clamp(235px, 64vw, 360px); }

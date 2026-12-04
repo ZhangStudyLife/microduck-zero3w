@@ -429,8 +429,8 @@ void ImuService::run() {
         now = Clock::now();
         if (now >= next_cycle) {
             if (!regular_.empty()) publish();
-            next_cycle += 20ms;
-            if (next_cycle <= now) next_cycle = now + 20ms;
+            next_cycle += 10ms;
+            if (next_cycle <= now) next_cycle = now + 10ms;
         }
     }
 }

@@ -186,7 +186,7 @@ def check_imu(peer):
                     snapshots.append(state["seq"])
             time.sleep(max(0, begin + seq / 1000 - time.monotonic()))
         elapsed = time.monotonic() - begin
-        assert len(set(snapshots)) >= 4 and 30 <= len(snapshots) / elapsed <= 70, (snapshots, elapsed)
+        assert len(set(snapshots)) >= 4 and 70 <= len(snapshots) / elapsed <= 130, (snapshots, elapsed)
         print(f"IMU accepted 240 ordered fast packets, rejected bad CRC, "
               f"state {len(snapshots)/elapsed:.1f} Hz", flush=True)
 
