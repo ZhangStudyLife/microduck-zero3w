@@ -29,7 +29,8 @@ set -euo pipefail
 new=$1 old=$2
 export LC_ALL=C
 apt-get update --error-on=any
-# A PR built from an unchanged changelog can sort below the stable release.
+if [[ $new == *+pr* ]]; then dpkg --compare-versions "$new" gt "$old"; fi
+# Select the exact candidate even when a manual CI build sorts below stable.
 printf 'Package: src:microduck\nPin: version %s\nPin-Priority: 1001\n' "$new" > /tmp/microduck-ci.pref
 apt-get -o Dir::Etc::preferences=/tmp/microduck-ci.pref install -y --no-install-recommends \
     "microduck-zero3w-full=$new" "libmicroduck-dev=$new" microduck-speech-runtime-dev
