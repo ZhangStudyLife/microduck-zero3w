@@ -126,7 +126,7 @@ let lastFlashKey = "";
 let configKey = "";
 let configDirty = false;
 let lastControlSig = "";
-const tabs = ["gamepad", "imu", "cam", "voice"];
+const tabs = ["gamepad", "imu", "cam", "voice", "control"];
 const hashTab = () => tabs.includes(location.hash.slice(1)) ? location.hash.slice(1) : "gamepad";
 const busy = { gamepad: false, imu: false, cam: false, voice: false };
 
@@ -1597,6 +1597,7 @@ function renderVoice(data) {
 }
 
 function stopStream() {
+  closeControl();
   stopPlayer();
   camState = {};
   if (events) events.close();
@@ -1624,6 +1625,7 @@ function startStream() {
   const render = module === "gamepad" ? renderGamepad
     : module === "cam" ? renderCam
     : module === "voice" ? renderVoice
+    : module === "control" ? renderControl
     : renderImu;
   const stream = new EventSource("/api/events?module=" + module);
   events = stream;
@@ -1640,7 +1642,9 @@ function startStream() {
     if (performance.now() - lastPacket > limit)
       render({ online: false, state: "unavailable" });
   }, 150);
-  if (module === "gamepad") schedulePadDraw(); else if (module === "imu") scheduleImuDraw();
+  if (module === "gamepad") schedulePadDraw();
+  else if (module === "imu") scheduleImuDraw();
+  else if (module === "control") openControl();
 }
 
 function choose(module, focus = false) {
@@ -1663,7 +1667,7 @@ for (const tab of document.querySelectorAll("[data-tab]")) {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
     const index = tabs.indexOf(moduleName) + (event.key === "ArrowLeft" ? -1 : 1);
-    choose(event.key === "Home" ? "gamepad" : event.key === "End" ? "voice" : tabs[(index + tabs.length) % tabs.length], true);
+    choose(event.key === "Home" ? "gamepad" : event.key === "End" ? "control" : tabs[(index + tabs.length) % tabs.length], true);
   });
 }
 
@@ -2016,6 +2020,341 @@ $("voice-cmp-clear").addEventListener("click", async () => {
   renderVoiceComparisons();
   await command("voice", "clear_sessions", {}, $("voice-notice"), "对比记录已清空");
 });
+
+// 舵机
+const axisNames = ["右踝","右膝","右髋俯仰","右髋横滚","右髋偏航","左踝","左膝","左髋俯仰","左髋横滚","左髋偏航"];
+const positive = ["右脚尖下压","右小腿前摆","右大腿后摆","右腿向外张","右脚尖内收",
+  "左脚尖上翘","左小腿后摆","左大腿前摆","左腿向内收","左脚尖外张"];
+const stepIndex = {begin:0, zero:1, "reuse-zero":1, upper:2, lower:3, center:4};
+const signedAngle = n => formatSigned(n, 1) + "°";
+const ctrlError = $("ctrl-error"), ctrlStatus = $("ctrl-status"), followButton = $("ctrl-follow");
+const ctrlRows = [];
+let ctrlState = {online:false, joints:[]}, selectedAxis = -1, viewer, modelLoad, ctrlActive = false;
+let followImu = false, imuFeed = null, bodyQuat = null;
+
+function setControlFlag(el, key, value) {
+  if (el[key] !== value) el[key] = value;
+}
+
+function controlReason(code) {
+  if (!code) return "";
+  const reason = code.replace(/^ERR /, "");
+  if (reason.startsWith("motor_error_")) return "电机 0x" + Number(reason.slice("motor_error_".length)).toString(16);
+  return ({torque_limit:"力矩超限", case_temp:"壳温过高", winding_temp:"绕组过热", offline:"掉线",
+    imu:"IMU 无效", tilt:"机身倾角过大", model:"模型未就绪", inference:"推理失败", gamepad_b:"手柄撤力",
+    policy_active:"策略已启动", policy_idle:"策略待机", enabled:"请先全部撤力",
+    timeout:"电机超时", uncalibrated:"未标定", already_calibrated:"均已标定", disabled:"未使能", "invalid joints.conf":"配置错误",
+    calibrating:"标定中", endpoint:"端点无效", calibration_order:"步骤有误", save_failed:"写入失败", gains:"增益无效", arguments:"参数无效", "invalid angle":"角度无效"})[reason] || reason;
+}
+
+async function controlPost(action, body, row) {
+  const target = row ? row.reason : ctrlError;
+  try {
+    const response = await fetch(action, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify(body)});
+    const result = await response.json();
+    if (!result.ok) throw new Error(controlReason(result.error));
+    if (row) row.error = "";
+    else setText(target, "");
+  } catch (error) {
+    if (row) row.error = error.message;
+    setText(target, error.message);
+  }
+}
+
+function cancelAngle(row) {
+  clearTimeout(row.timer);
+  row.timer = 0;
+  row.pending = null;
+}
+
+function sliderInput(row) {
+  const id = row.id, deg = row.slider.valueAsNumber, j = ctrlState.joints[id];
+  const live = !!(j?.on && j.en);
+  if (!live) {
+    if (!j?.on || !j.cal) {
+      row.preview = deg;
+      setText(row.angle, signedAngle(deg));
+    }
+    viewer?.angle(id, deg);
+  }
+  if (!live && !ctrlState.sim_mode) return;
+  row.pending = {deg, live};
+  if (row.timer) return;
+  function send() {
+    row.timer = 0;
+    const desired = row.pending, current = ctrlState.joints[id];
+    row.pending = null;
+    if (!desired || !ctrlActive || desired.live !== !!(current?.on && current.en)) return;
+    row.lastSent = performance.now();
+    controlPost(desired.live ? "/api/control/move" : "/api/sim/preview", {id, deg:desired.deg}, row);
+  }
+  const delay = 50 - (performance.now() - row.lastSent);
+  if (delay <= 0) send();
+  else row.timer = setTimeout(send, Math.ceil(delay));
+}
+
+function selectAxis(id) {
+  selectedAxis = id;
+  for (const row of ctrlRows) {
+    const open = row.id === id;
+    if (row.detail.hidden === open) {
+      row.detail.hidden = !open;
+      row.select.setAttribute("aria-expanded", String(open));
+    }
+  }
+  viewer?.select(id);
+  renderControl(ctrlState);
+}
+
+for (let id=0; id<10; ++id) {
+  const el = $("ctrl-axis").content.firstElementChild.cloneNode(true);
+  const find = selector => el.querySelector(selector);
+  const row = {id, select:find(".ctrl-select"), angle:find(".ctrl-deg"), slider:find("[type=range]"),
+    dot:find(".ctrl-dot"), detail:find(".ctrl-detail"), arm:find("[data-act=arm]"), home:find("[data-act=home]"),
+    form:find("form"), telemetry:find(".ctrl-feedback span"), reason:find(".ctrl-feedback strong"),
+    steps:el.querySelectorAll("[data-step]"), range:null, preview:null, lastSent:-Infinity, timer:0, error:""};
+  ctrlRows.push(row);
+  setText(find(".ctrl-id"), "#" + id);
+  setText(find(".ctrl-name"), axisNames[id]);
+  setText(find(".ctrl-cal small"), positive[id] + "为正");
+  row.detail.id = "ctrl-detail-" + id;
+  row.select.setAttribute("aria-controls", row.detail.id);
+  row.slider.setAttribute("aria-label", axisNames[id] + "角度");
+  find(".ctrl-row").onclick = e => { if (e.target !== row.slider) selectAxis(selectedAxis === id ? -1 : id); };
+  row.slider.oninput = () => sliderInput(row);
+  row.arm.onclick = () => {
+    cancelAngle(row);
+    controlPost("/api/control/" + (ctrlState.joints[id]?.en ? "stop" : "arm"), {id}, row);
+  };
+  row.home.onclick = () => { cancelAngle(row); controlPost("/api/control/home", {id}, row); };
+  row.form.onsubmit = e => {
+    e.preventDefault();
+    controlPost("/api/control/params", {id, kp:row.form.elements.kp.valueAsNumber, kd:row.form.elements.kd.valueAsNumber}, row);
+  };
+  for (const btn of row.steps) btn.onclick = () => {
+    cancelAngle(row);
+    controlPost("/api/control/calibrate", {id, step:btn.dataset.step}, row);
+  };
+  $(id<5 ? "ctrl-right" : "ctrl-left").append(el);
+}
+
+function renderControl(packet) {
+  const previous = ctrlState;
+  ctrlState = packet.online ? packet : {online:false, joints:[]};
+  const active = renderPolicy(ctrlState.policy);
+  let voltage = Infinity, enabled = 0;
+  for (const row of ctrlRows) {
+    const id = row.id, j = ctrlState.joints[id], old = previous.joints[id];
+    const live = !!(j?.on && j.en);
+    const realCalRelax = !!(j?.on && j.cal && !live && !ctrlState.sim_mode);
+    if (!!old?.en !== live || (!!old?.on && !j?.on) || (!old?.cal && !!j?.cal) || realCalRelax) {
+      cancelAngle(row);
+      row.preview = null;
+    }
+    if (j?.on && j.v > 0) voltage = Math.min(voltage, j.v);
+    if (live) ++enabled;
+    const measured = j?.on && j.cal ? j.q : null;
+    const pose = measured !== null ? measured : row.preview;
+    viewer?.angle(id, pose ?? 0);
+    setText(row.angle, pose !== null ? signedAngle(pose) : "--");
+    const useCalRange = !!(j?.on && j.cal && !j.stg);
+    const lo = useCalRange ? j.lo : row.range?.[0], hi = useCalRange ? j.hi : row.range?.[1];
+    setControlFlag(row.slider, "disabled", active || lo == null || realCalRelax);
+    if (lo != null) {
+      if (+row.slider.min !== lo) row.slider.min = lo;
+      if (+row.slider.max !== hi) row.slider.max = hi;
+      const value = live ? j.tgt : pose ?? 0;
+      if (!row.pending && !row.slider.matches(":active") && Math.abs(row.slider.valueAsNumber-value) >= .05)
+        row.slider.value = value;
+    }
+    const state = j?.err || j?.last_reason ? "报错" : !j?.on ? "离线" : live ? "已使能" : j.cal ? "已标定" : "未标定";
+    if (row.dot.dataset.state !== state) {
+      row.dot.dataset.state = state; row.dot.title = state; row.dot.setAttribute("aria-label", state);
+    }
+    if (id !== selectedAxis) continue;
+    const stage = j?.stg || 0;
+    setText(row.arm, live ? "撤力" : "使能");
+    setControlFlag(row.arm, "disabled", active || !j?.on || !j.cal || !!stage);
+    setControlFlag(row.home, "disabled", active || !live);
+    for (const input of row.form.elements) {
+      if (input.type === "submit") setControlFlag(input, "disabled", active || !j?.on);
+      if (input.name === "kp" || input.name === "kd") {
+        setControlFlag(input, "disabled", active || !j?.on);
+        const gain = j?.[input.name] ?? "";
+        if (input.dataset.saved !== String(gain)) {
+          input.value = gain; input.dataset.saved = String(gain);
+        }
+      }
+    }
+    const lim = j?.cal ? "[" + j.lo.toFixed(1) + "°, " + j.hi.toFixed(1) + "°]" : "未标定";
+    setText(row.telemetry, j?.on ? "Out " + j.out.toFixed(1) + "° · " + lim + " · τ " + formatSigned(j.tau, 2) + "Nm · " + j.ct + "/" + j.wt + "°C" : "Out -- · 未连接 · τ -- · --/--°C");
+    setText(row.reason, row.error || controlReason(j?.last_reason));
+    for (const btn of row.steps) {
+      setControlFlag(btn, "hidden", btn.dataset.step === "cancel" ? stage === 0 : stepIndex[btn.dataset.step] !== stage);
+      setControlFlag(btn, "disabled", active || !j?.on);
+    }
+  }
+  setText(ctrlStatus, ctrlState.online ? "在线 " + ctrlState.online_count + "/10 · 供电 " + (Number.isFinite(voltage) ? voltage.toFixed(1)+"V" : "--") : "离线预览");
+  setControlFlag($("ctrl-relax"), "disabled", !ctrlState.online);
+  setControlFlag($("ctrl-home"), "disabled", active || !enabled);
+  setControlFlag($("ctrl-zero"), "disabled", active || !ctrlState.joints.some(j => j?.on && !j.cal));
+  const fastBtn = $("ctrl-fast");
+  setControlFlag(fastBtn, "disabled", active || !ctrlState.online);
+  fastBtn.setAttribute("aria-pressed", String(!!ctrlState.fast));
+}
+
+function syncControlImu() {
+  if (imuFeed) imuFeed.close();
+  imuFeed = null;
+  bodyQuat = null;
+  viewer?.torso(null);
+  if (!followImu || !ctrlActive) return;
+  const feed = new EventSource("/api/events?module=imu");
+  imuFeed = feed;
+  feed.onmessage = event => {
+    if (feed !== imuFeed) return;
+    const sample = JSON.parse(event.data);
+    if (sample.online && sample.valid && sample.quaternion) {
+      bodyQuat = sample.quaternion;
+      viewer?.torso(bodyQuat);
+    }
+  };
+}
+
+function closeControl() {
+  if (!ctrlActive) return;
+  clearPolicyKeys(true);
+  ctrlActive = false;
+  for (const row of ctrlRows) cancelAngle(row);
+  syncControlImu();
+  viewer?.show(false);
+}
+
+function openControl() {
+  ctrlActive = true;
+  renderControl({online:false});
+  syncControlImu();
+  if (viewer) { viewer.show(true); return; }
+  if (modelLoad) return;
+  modelLoad = Promise.all([fetch("/static/microduck.json").then(r=>r.json()), fetch("/static/microduck.bin").then(r=>r.arrayBuffer())])
+    .then(([model, bytes]) => {
+      for (const b of model.bodies) if (b.joint) ctrlRows[b.joint.id].range = b.joint.range.map(v=>v*180/Math.PI);
+      renderControl(ctrlState);
+      viewer = createDuckViewer($("ctrl-canvas"), model, bytes, selectAxis);
+      viewer.select(selectedAxis);
+      viewer.torso(bodyQuat);
+      viewer.show(ctrlActive);
+      renderControl(ctrlState);
+    }).catch(error => setText(ctrlError, error.message));
+}
+
+$("ctrl-fast").onclick = () => controlPost("/api/control/fast_mode", {enabled: !ctrlState.fast});
+followButton.onclick = () => {
+  followImu = !followImu;
+  followButton.setAttribute("aria-pressed", String(followImu));
+  syncControlImu();
+};
+$("ctrl-reset").onclick = () => viewer?.reset();
+function allAxes(action) {
+  if (action === "relax_all") clearPolicyKeys(false);
+  for (const row of ctrlRows) cancelAngle(row);
+  controlPost("/api/control/" + action, {});
+}
+$("ctrl-relax").onclick = () => allAxes("relax_all");
+$("ctrl-home").onclick = () => allAxes("home_all");
+$("ctrl-zero").onclick = () => allAxes("calibrate_zero_all");
+document.addEventListener("keydown", e => {
+  if (e.key === "Escape" && ctrlActive && ctrlState.online) { e.preventDefault(); allAxes("relax_all"); }
+});
+
+const policyKeys = new Set();
+let policyTimer = 0;
+const policyPost = (action, values = {}) => controlPost("/api/control/policy", {action, ...values});
+const policyActive = p => !!p && p.state !== "idle";
+
+let policyModelsKey = "";
+function renderPolicy(p) {
+  const active = policyActive(p);
+  if (!active) clearPolicyKeys(false);
+  const sel = $("policy-model");
+  if (sel) {
+    const models = Array.isArray(p?.models) ? p.models : [];
+    const key = models.join("|");
+    if (key !== policyModelsKey) {
+      policyModelsKey = key;
+      sel.innerHTML = "";
+      if (!models.length) {
+        const opt = document.createElement("option");
+        opt.value = p?.model || "default";
+        opt.textContent = p?.model || "default";
+        sel.appendChild(opt);
+      } else {
+        for (const name of models) {
+          const opt = document.createElement("option");
+          opt.value = name;
+          opt.textContent = name;
+          sel.appendChild(opt);
+        }
+      }
+    }
+    if (p?.model && sel.value !== p.model && document.activeElement !== sel) sel.value = p.model;
+    setControlFlag(sel, "disabled", !p || active || models.length === 0);
+  }
+  setText($("policy-toggle"), active ? "停止策略" : "启动策略");
+  setControlFlag($("policy-toggle"), "disabled", !p);
+  setControlFlag($("policy-dry"), "disabled", !p || active);
+  const label = {idle:"待机", prep:"起站", run:"运行", dry:"影子"}[p?.state] || "待机";
+  const speed = v => (v > 0 ? "+" : "") + v.toFixed(2);
+  const meta = p?.model ? ` [${p.model}]` : "";
+  const detail = active ? ` · vx ${speed(p.vx)} vy ${speed(p.vy)} wz ${speed(p.wz)} · ${p.ms.toFixed(1)}ms` : "";
+  setText($("policy-state"), "策略 " + label + meta + detail);
+  setText($("policy-reason"), controlReason(p?.reason));
+  return active;
+}
+
+function sendPolicyKeys() {
+  const down = code => Number(policyKeys.has("Key" + code));
+  const forward = down("W") - down("S");
+  policyPost("cmd", {vx:forward * (forward > 0 ? .15 : .10),
+    vy:(down("A") - down("D")) * .08, wz:(down("Q") - down("E")) * .60});
+}
+
+function clearPolicyKeys(sendZero) {
+  clearInterval(policyTimer);
+  policyTimer = 0;
+  if (!policyKeys.size) return;
+  policyKeys.clear();
+  if (sendZero) sendPolicyKeys();
+}
+
+$("policy-toggle").onclick = () => {
+  clearPolicyKeys(false);
+  policyPost(policyActive(ctrlState.policy) ? "stop" : "start");
+};
+$("policy-dry").onclick = () => policyPost("dry_run");
+if ($("policy-model")) {
+  $("policy-model").onchange = e => {
+    const model = e.target.value;
+    if (model) policyPost("select", {model});
+  };
+}
+document.addEventListener("keydown", e => {
+  if (!ctrlActive || !["run","dry"].includes(ctrlState.policy?.state) || !/^Key[WSADQE]$/.test(e.code)
+      || e.ctrlKey || e.metaKey || e.altKey || e.target.matches("input,textarea,[contenteditable=true]")) return;
+  e.preventDefault();
+  if (policyKeys.has(e.code)) return;
+  policyKeys.add(e.code);
+  sendPolicyKeys();
+  if (!policyTimer) policyTimer = setInterval(sendPolicyKeys, 160);
+});
+document.addEventListener("keyup", e => {
+  if (!policyKeys.delete(e.code)) return;
+  e.preventDefault();
+  if (!policyKeys.size) { clearInterval(policyTimer); policyTimer = 0; }
+  sendPolicyKeys();
+});
+window.addEventListener("blur", () => clearPolicyKeys(true));
+document.addEventListener("visibilitychange", () => { if (document.hidden) clearPolicyKeys(true); });
 
 refreshVoiceUI();
 setControls();
