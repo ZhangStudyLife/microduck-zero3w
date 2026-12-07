@@ -257,7 +257,8 @@ def check_flash(peer):
 
 
 def check_http():
-    for path in ("/", "/static/view.css", "/static/view.js", "/static/scene.js"):
+    for path in ("/", "/static/view.css", "/static/view.js", "/static/scene.js",
+                 "/static/viewer3d.js", "/static/microduck.json", "/static/microduck.bin"):
         with local_http.open(BASE + path, timeout=3) as reply:
             assert reply.status == 200 and reply.read(1)
     for origin, body, expected in (("http://other.invalid", b'{"fps":19}', 403), (BASE, b"{", 400)):

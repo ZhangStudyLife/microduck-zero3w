@@ -39,7 +39,28 @@ custom=/boot/dtbo/microduck-audio.dtbo
 test -f "$overlay"
 test "$(systemctl --root=/ is-enabled microduck-control.service)" = disabled
 test -f /var/lib/microduck/control/joints.conf
-echo '# local calibration' >> /var/lib/microduck/control/joints.conf
+state=/var/lib/microduck/control
+defaults=/usr/share/microduck/control/policy
+dpkg-query -L microduck-control > /tmp/microduck-control.files
+if grep -E "^$state(/|$)" /tmp/microduck-control.files; then exit 1; fi
+for asset in best_policy.onnx policy_manifest.json; do
+    grep -Fx "$defaults/$asset" /tmp/microduck-control.files
+    cmp "$defaults/$asset" "$state/policy/$asset"
+    runuser -u microduck -- test -w "$state/policy/$asset"
+done
+test "$(stat -c '%U:%G:%a' "$state/policy_logs")" = microduck:microduck:750
+runuser -u microduck -- mkdir "$state/policies/custom"
+cp "$state/policy/"* "$state/policies/custom/"
+echo custom > "$state/policies/active_model.txt"
+echo 'local model' >> "$state/policy/best_policy.onnx"
+echo ' ' >> "$state/policy/policy_manifest.json"
+echo '# local calibration' >> "$state/joints.conf"
+sha256sum "$state/joints.conf" "$state/policy/"* "$state/policies/custom/"* \
+    "$state/policies/active_model.txt" > /tmp/microduck-user-files.sha256
+check_control_state() {
+    sha256sum -c /tmp/microduck-user-files.sha256
+    test "$(systemctl --root=/ is-enabled microduck-control.service)" = disabled
+}
 install_version() {
     local v=$1 name deb
     shift
@@ -63,10 +84,20 @@ sed -i 's/ttyFIQ0,115200n8/ttyFIQ0,1500000n8/g' /etc/kernel/cmdline
 sed -i 's/^fps=.*/fps=17/' /etc/microduck/cam.conf
 sha256sum /etc/kernel/cmdline /etc/microduck/cam.conf > /tmp/microduck-test.sha256
 install_version "$new"
-grep -Fx '# local calibration' /var/lib/microduck/control/joints.conf
+check_control_state
 install_version "$new" --reinstall
-grep -Fx '# local calibration' /var/lib/microduck/control/joints.conf
-test "$(systemctl --root=/ is-enabled microduck-control.service)" = disabled
+check_control_state
+dpkg-query -W -f='${Depends}\n' microduck-control | grep -w microduck-speech-runtime
+env -u LD_LIBRARY_PATH ldd /usr/libexec/microduck/robotd > /tmp/robotd.libs
+grep -E 'libonnxruntime\.so[^ ]* => /usr/lib/aarch64-linux-gnu/microduck/' /tmp/robotd.libs
+if grep -F 'not found' /tmp/robotd.libs; then exit 1; fi
+dpkg-query -L microduck-view > /tmp/microduck-view.files
+for asset in microduck.bin microduck.json viewer3d.js; do
+    path=/usr/share/microduck/view/static/$asset
+    grep -Fx "$path" /tmp/microduck-view.files
+    test -s "$path"
+done
+if grep -F '/export_model.py' /tmp/microduck-view.files; then exit 1; fi
 test "$(systemctl --root=/ get-default)" = graphical.target
 test -f "$overlay.disabled"
 test ! -e "$overlay"
@@ -119,6 +150,10 @@ bash -c '
     check_comp gamepadctl --re-pair gamepadctl pair --r
     check_comp camctl h265 camctl set --codec h2
     check_comp fridayctl watch fridayctl wa
+    for op in start dry-run stop trace select cmd; do
+        check_comp robotctl "$op" robotctl policy "$op"
+    done
+    check_comp robotctl 1 robotctl fast-mode 1
     check_comp robotctl right_ankle robotctl joint status right_a
     check_comp microduck-selftest --offline microduck-selftest --o
     check_comp microduck-asr-model cpu-paraformer microduck-asr-model cpu-p

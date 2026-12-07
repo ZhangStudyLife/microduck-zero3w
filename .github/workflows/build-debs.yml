@@ -45,6 +45,11 @@ jobs:
           } | sort -zu | xargs -0 -r shellcheck -x
           git ls-files -z '*.py' daemons/cam/camctl daemons/gamepad/gamepadctl daemons/control/robotctl | xargs -0 -r python3 -m py_compile
 
+      - name: Check viewer scripts
+        run: |
+          node --check daemons/view/static/view.js
+          node --check daemons/view/static/viewer3d.js
+
   packages:
     if: inputs.promote_tag == '' && (github.event_name != 'push' || github.ref_type != 'tag' || contains(github.ref_name, '-rc.'))
     runs-on: ubuntu-24.04-arm
@@ -129,7 +134,7 @@ jobs:
           gcovr --root . "$build" \
             --filter 'libs/(s288|at32_imu|speech)/' --filter 'libs/ipc/include/' \
             --filter 'daemons/(cam/src/settings.hpp|gamepad/src/controls.hpp|voice/src/ipc.cpp)' \
-            --filter 'daemons/control/(joints.hpp|controller.cpp)' \
+            --filter 'daemons/control/(joints.hpp|controller.cpp|policy.cpp|policy.hpp)' \
             --output /tmp/core-coverage.txt
           cat /tmp/core-coverage.txt
           { echo '### Core line coverage'; echo '~~~text'; cat /tmp/core-coverage.txt; echo '~~~'; } >> "$GITHUB_STEP_SUMMARY"
