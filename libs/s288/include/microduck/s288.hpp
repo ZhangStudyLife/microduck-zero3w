@@ -32,6 +32,8 @@ public:
     // 主机等待到期仅返回失败，不发送停机、不改目标、不重连。
     bool exchange(unsigned id, const S288Command& command, bool timeout_protection,
                   S288State& state, std::chrono::microseconds wait);
+    bool exchange(unsigned id, const S288Command& command, bool timeout_protection,
+                  S288State& state, std::chrono::microseconds wait, bool& transmitted);
 private:
     int rx_fd_ = -1, tx_fd_ = -1;
 };

@@ -241,7 +241,7 @@ private:
     }
 
     void read_source() {
-        char packet[4096];
+        char packet[8192];
         for (int i = 0; i < 16 && fd_ >= 0; ++i) {
             const auto size = recv(fd_, packet, sizeof(packet), MSG_DONTWAIT | MSG_TRUNC);
             if (size < 0 && errno == EAGAIN) return;
@@ -388,6 +388,122 @@ std::string encode(std::string_view module, std::string_view action, json_object
     return {};
 }
 
+bool real_number(json_object* body, const char* key, double& out) {
+    json_object* value = nullptr;
+    if (!body || !json_object_object_get_ex(body, key, &value)) return false;
+    const auto t = json_object_get_type(value);
+    if (t != json_type_double && t != json_type_int) return false;
+    out = json_object_get_double(value);
+    return std::isfinite(out);
+}
+
+std::string format_double(double v) {
+    char buf[64];
+    std::snprintf(buf, sizeof(buf), "%.6g", v);
+    return buf;
+}
+
+std::string encode_control(std::string_view action, json_object* body) {
+    if (action == "policy") {
+        auto* value = field(body, "action", json_type_string);
+        if (!value) return {};
+        const std::string_view op(json_object_get_string(value), json_object_get_string_len(value));
+        if (op == "dry_run") return "policy dry-run";
+        if (op == "start" || op == "stop") return "policy " + std::string(op);
+        if (op == "select") {
+            auto* model = field(body, "model", json_type_string);
+            if (!model) return {};
+            const std::string_view name(json_object_get_string(model), json_object_get_string_len(model));
+            if (name.empty() || name.size() > 64) return {};
+            for (unsigned char c : name) {
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.')) return {};
+            }
+            return "policy select " + std::string(name);
+        }
+        double vx, vy, wz;
+        if (op == "cmd" && real_number(body, "vx", vx) && real_number(body, "vy", vy) && real_number(body, "wz", wz))
+            return "policy cmd " + format_double(vx) + " " + format_double(vy) + " " + format_double(wz);
+        return {};
+    }
+    if (action == "relax_all") return "relax-all";
+    if (action == "home_all") return "home-all";
+    if (action == "calibrate_zero_all") return "calibrate-zero-all";
+    if (action == "fast_mode") {
+        auto* en = field(body, "enabled", json_type_boolean);
+        return en ? (json_object_get_boolean(en) ? "fast-mode 1" : "fast-mode 0") : std::string{};
+    }
+    const int id = integer(body, "id");
+    if (action == "clear_timeout" && id >= 0 && id < 15)
+        return "clear-timeout " + std::to_string(id);
+    if (id < 0 || id >= 10) return {};
+    const std::string joint = "joint " + std::string(action) + " " + std::to_string(id);
+    if (action == "arm" || action == "stop" || action == "home") return joint;
+    if (action == "move") {
+        double deg;
+        if (real_number(body, "deg", deg)) return joint + " " + format_double(deg);
+    }
+    if (action == "params") {
+        if (json_object_object_length(body) == 1) return joint;
+        double kp, kd;
+        if (real_number(body, "kp", kp) && real_number(body, "kd", kd))
+            return joint + " " + format_double(kp) + " " + format_double(kd);
+    }
+    if (action == "calibrate") {
+        if (auto* value = field(body, "step", json_type_string)) {
+            const std::string_view step(json_object_get_string(value), json_object_get_string_len(value));
+            for (auto name : {"begin", "zero", "reuse-zero", "upper", "lower", "center", "cancel"})
+                if (step == name) return joint + " " + name;
+        }
+    }
+    return {};
+}
+
+class RobotControl {
+public:
+    RobotControl(event_base* base, const char* path) : base_(base), path_(path) {}
+
+    void send(evhttp_request* req, std::string_view command) {
+        const int fd = local_socket(SOCK_SEQPACKET, path_);
+        if (fd < 0 || ::send(fd, command.data(), command.size(), MSG_NOSIGNAL) != ssize_t(command.size())) {
+            if (fd >= 0) close(fd);
+            respond(req, 503, R"({"ok":false,"error":"offline"})");
+            return;
+        }
+        // 每个请求独立等 IPC 回包，滑块请求不会占住撤力入口。
+        auto* pending = new Pending{req, nullptr, command == "status-json", command == "status"};
+        evhttp_connection_set_closecb(evhttp_request_get_connection(req), [](evhttp_connection*, void* arg) {
+            auto* p = static_cast<Pending*>(arg);
+            if (evhttp_request_get_connection(p->req) == nullptr) evhttp_request_free(p->req);
+            p->req = nullptr;
+        }, pending);
+        pending->reply = event_new(base_, fd, EV_READ, finish, pending);
+        event_add(pending->reply, &control_timeout);
+    }
+
+private:
+    struct Pending { evhttp_request* req; event* reply; bool json, status; };
+    static void finish(evutil_socket_t fd, short events, void* arg) {
+        std::unique_ptr<Pending> p(static_cast<Pending*>(arg));
+        char packet[16384];
+        const auto n = events & EV_READ ? recv(fd, packet, sizeof(packet), MSG_DONTWAIT) : -1;
+        event_free(p->reply);
+        close(fd);
+        if (!p->req) return;
+        evhttp_connection_set_closecb(evhttp_request_get_connection(p->req), nullptr, nullptr);
+        if (n <= 0) return respond(p->req, 504, R"({"ok":false,"error":"timeout"})");
+        if (p->json) return respond(p->req, 200, {packet, std::size_t(n)});
+        const bool ok = p->status || std::string_view(packet, std::size_t(n)).substr(0, 2) == "OK";
+        Json result(json_object_new_object(), json_object_put);
+        json_object_object_add(result.get(), "ok", json_object_new_boolean(ok));
+        json_object_object_add(result.get(), ok ? "reply" : "error", json_object_new_string_len(packet, int(n)));
+        respond(p->req, ok ? 200 : 422, json_object_to_json_string_ext(result.get(), JSON_C_TO_STRING_PLAIN));
+    }
+
+    event_base* base_;
+    const char* path_;
+};
+
 class Control {
 public:
     Control(event_base* base, const char* path, bool pad) : base_(base), path_(path), pad_(pad) {}
@@ -493,7 +609,7 @@ bool same_origin(evhttp_request* req, std::string& local_ip) {
     return requested && origin && requested == expected && origin == "http://" + expected;
 }
 
-void send_file(evhttp_request* req, const char* file, const char* mime) {
+void send_file(evhttp_request* req, const char* file, const char* mime, const char* cache = "no-cache") {
     const std::string path = std::string(VIEW_STATIC_DIR) + file;
     const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
     struct stat info{};
@@ -504,7 +620,7 @@ void send_file(evhttp_request* req, const char* file, const char* mime) {
     }
     auto* headers = evhttp_request_get_output_headers(req);
     evhttp_add_header(headers, "Content-Type", mime);
-    evhttp_add_header(headers, "Cache-Control", "no-cache");
+    evhttp_add_header(headers, "Cache-Control", cache);
     auto* buffer = evbuffer_new();
     if (evbuffer_add_file(buffer, fd, 0, info.st_size) < 0) {
         close(fd);
@@ -774,8 +890,10 @@ class App {
 public:
     explicit App(event_base* base)
         : gamepad_(base, GAMEPAD_STATE_SOCK, true, 15ms), imu_(base, IMU_STATE_SOCK, false, 10ms),
-          cam_(base, CAM_STATE_SOCK, false, 40ms), gamepad_control_(base, GAMEPAD_CONTROL_SOCK, true),
+          cam_(base, CAM_STATE_SOCK, false, 40ms), control_(base, CONTROL_STATE_SOCK, false, 0ms),
+          gamepad_control_(base, GAMEPAD_CONTROL_SOCK, true),
           imu_control_(base, IMU_CONTROL_SOCK, false), cam_control_(base, CAM_CONTROL_SOCK, false),
+          robot_control_(base, CONTROL_SOCK),
           cam_stream_(base), cam_webrtc_(base, cam_stream_), voice_(base, VOICE_SOCK) {
         cam_stream_.set_webrtc(&cam_webrtc_);
     }
@@ -794,15 +912,21 @@ public:
             if (query && std::string_view(query) == "module=cam") return cam_.attach(req);
             if (query && std::string_view(query) == "module=imu") return imu_.attach(req);
             if (query && std::string_view(query) == "module=voice") return voice_.attach(req);
+            if (query && std::string_view(query) == "module=control") return control_.attach(req);
             evhttp_send_error(req, 400, nullptr);
             return;
         }
+        if (method == EVHTTP_REQ_GET && path == "/api/control/status") return robot_control_.send(req, "status");
+        if (method == EVHTTP_REQ_GET && path == "/api/control/status_json") return robot_control_.send(req, "status-json");
         if (method == EVHTTP_REQ_GET && path == "/api/cam/stream.mp4") return cam_stream_.attach(req, false);
         if (method == EVHTTP_REQ_GET && path == "/api/cam/stream.mjpeg") return cam_stream_.attach(req, true);
         if (method == EVHTTP_REQ_GET || method == EVHTTP_REQ_HEAD) {
             if (path == "/") return send_file(req, "/index.html", "text/html; charset=utf-8");
             if (path == "/static/view.css") return send_file(req, "/view.css", "text/css; charset=utf-8");
             if (path == "/static/view.js") return send_file(req, "/view.js", "application/javascript; charset=utf-8");
+            if (path == "/static/viewer3d.js") return send_file(req, "/viewer3d.js", "application/javascript");
+            if (path == "/static/microduck.json") return send_file(req, "/microduck.json", "application/json");
+            if (path == "/static/microduck.bin") return send_file(req, "/microduck.bin", "application/octet-stream", "public, max-age=86400");
             if (path == "/static/scene.js") return send_file(req, "/scene.js", "application/javascript; charset=utf-8");
         }
         if (method == EVHTTP_REQ_POST) {
@@ -810,6 +934,7 @@ public:
             if (path.substr(0, 9) == "/api/imu/") return handle(req, "imu", path.substr(9), imu_control_);
             if (path.substr(0, 13) == "/api/gamepad/") return handle(req, "gamepad", path.substr(13), gamepad_control_);
             if (path.substr(0, 11) == "/api/voice/") return handle_voice(req, path.substr(11));
+            if (path.substr(0, 13) == "/api/control/") return handle_robot_control(req, path.substr(13));
         }
         evhttp_send_error(req, 404, nullptr);
     }
@@ -900,8 +1025,42 @@ private:
         voice_.handle_post(req, action, input_json.get());
     }
 
-    Feed gamepad_, imu_, cam_;
+    void handle_robot_control(evhttp_request* req, std::string_view action) {
+        std::string local_ip;
+        if (!same_origin(req, local_ip)) {
+            respond(req, 403, R"({"ok":false,"error":"origin"})");
+            return;
+        }
+        const char* content_type = evhttp_find_header(evhttp_request_get_input_headers(req), "Content-Type");
+        const std::string_view mime = content_type ? content_type : "";
+        if (mime != "application/json" && mime.substr(0, 17) != "application/json;") {
+            respond(req, 415, R"({"ok":false,"error":"arguments"})");
+            return;
+        }
+        auto* input = evhttp_request_get_input_buffer(req);
+        const auto size = evbuffer_get_length(input);
+        if (size > 4096u) {
+            respond(req, 400, R"({"ok":false,"error":"arguments"})");
+            return;
+        }
+        std::string body(size, '\0');
+        evbuffer_copyout(input, body.data(), size);
+        auto* parser = json_tokener_new();
+        json_tokener_set_flags(parser, JSON_TOKENER_STRICT);
+        Json input_json(json_tokener_parse_ex(parser, body.c_str(), int(size + 1)), json_object_put);
+        json_tokener_free(parser);
+        const auto command = input_json && json_object_is_type(input_json.get(), json_type_object) ?
+            encode_control(action, input_json.get()) : std::string{};
+        if (command.empty()) {
+            respond(req, 400, R"({"ok":false,"error":"arguments"})");
+            return;
+        }
+        robot_control_.send(req, command);
+    }
+
+    Feed gamepad_, imu_, cam_, control_;
     Control gamepad_control_, imu_control_, cam_control_;
+    RobotControl robot_control_;
     CamStream cam_stream_;
     CamWebRtc cam_webrtc_;
     VoiceBridge voice_;

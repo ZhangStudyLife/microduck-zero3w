@@ -1,10 +1,23 @@
 #!/usr/bin/env python3
 """只通过IPC访问robotd。显示刷新约20Hz，与电机控制周期无关。"""
-import os
 import io
+import os
 import socket
 import sys
 import time
+
+JOINT_HINTS = {
+    'right_ankle': '右脚尖下压为正（模型参考 -13.9° ～ +36.1°）',
+    'right_knee': '右小腿向前摆为正（模型参考 -37.6° ～ +26.9°）',
+    'right_hip_pitch': '右大腿向后摆为正（模型参考 -37.1° ～ +22.9°）',
+    'right_hip_roll': '右腿向右外张为正（模型参考 -21.8° ～ +18.2°）',
+    'right_hip_yaw': '右脚尖向左内收为正（模型参考 -22.6° ～ +37.4°）',
+    'left_ankle': '左脚尖上翘为正（模型参考 -4.9° ～ +45.1°，注意负向仅 4.9°）',
+    'left_knee': '左小腿向后摆为正（模型参考 -26.6° ～ +38.9°）',
+    'left_hip_pitch': '左大腿向前摆为正（模型参考 -52.9° ～ +7.1°，注意正向仅 7.1°）',
+    'left_hip_roll': '左腿向右内收为正（模型参考 -16.9° ～ +23.1°）',
+    'left_hip_yaw': '左脚尖向左外张为正（模型参考 -38.0° ～ +22.0°）',
+}
 
 
 def query(command):
@@ -12,11 +25,10 @@ def query(command):
         client.settimeout(2)
         client.connect(os.path.join(os.environ.get('RUNTIME_DIRECTORY', '/run/microduck/control'), 'control.sock'))
         client.sendall(command.encode())
-        return client.recv(16384).decode()
+        return client.recv(131072).decode()
 
 
 def color(text, code):
-    # 重定向到文件时不写入颜色控制字符。
     return f"\033[{code}m{text}\033[0m" if sys.stdout.isatty() else text
 
 
@@ -28,61 +40,71 @@ def display(reply, selected=None, output=sys.stdout):
     rows = [dict(item.split('=', 1) for item in line.split()) for line in lines[1:]]
     fault = summary['bus_fault'] != '0'
     write(color('总线故障' if fault else '总线正常', '31' if fault else '32'),
-          f"  设定周期20ms | 轮数 {summary['rounds']} | 超期 {summary['overruns']}")
+          f"  周期20ms | 轮数 {summary['rounds']} | 超期 {summary['overruns']}")
     if selected is not None:
         row = next(row for row in rows if row['id'] == selected)
-        write(f"电机 {selected} 详情（离线时数值可能为旧值；age_ms=-1表示无当前有效反馈）")
-        # 详情保留全部原始字段名，便于对照协议和诊断代码。
+        write(f"电机 {selected} 详情")
         for key, value in row.items():
-            write(f"  {key:<18} {value}")
+            write(f"  {key:<20} {value}")
         return
-    write(' ID  关节          主机使能  电机模式  机械角°  目标角°  壳温')
+    write(' ID  关节             使能  模式  输出角°   机械角°   目标角°   力矩Nm  壳温')
     offline = []
     for row in rows:
         if row['online'] != '1' and row['enabled'] != '1' and row['calibrating'] == '0':
             offline.append(row['id'])
             continue
-        name = '右脚踝        ' if row['name'] == 'right_ankle' else f"{row['name']:<14}"
+        name = f"{row['name']:<15}"
+        out_deg = f"{float(row['output_degrees']):7.2f}"
         angle = f"{float(row['joint_deg']):8.2f}" if row['calibrated'] == '1' else '      --'
-        target = f"{float(row['target_deg']):8.2f}" if row['calibrated'] == '1' and row['reference'] == '1' else '      --'
+        target = f"{float(row['target_deg']):8.2f}" if row['calibrated'] == '1' and row['enabled'] == '1' else '      --'
+        torque = f"{float(row.get('torque_out', 0)):+7.3f}"
         enabled = '是' if row['enabled'] == '1' else '否'
         mode = row['rx_mode'] if row['online'] == '1' else '离线'
         bad = row['error'] != '0' or row['warning'] != '0' or row['timeout_flag'] != '0'
-        write(color(f"{int(row['id']):3d}  {name} {enabled:^6} {mode:^8} {angle} {target} {int(row['case_temp']):4d}", '33' if bad else '32'))
+        write(color(f"{int(row['id']):3d}  {name} {enabled:^4} {mode:^5} {out_deg} {angle} {target} {torque} {int(row['case_temp']):4d}", '33' if bad else '32'))
         if bad:
-            write(f"     电机报告：error={row['error']} warning={row['warning']} timeout={row['timeout_flag']}（主机使能意图不变）")
+            write(f"     电机报告：error={row['error']} warning={row['warning']} timeout={row['timeout_flag']}")
         if row['calibrating'] != '0':
             write('     标定步骤：' + row['calibrating'])
     if offline:
         write(color('离线且未使能：' + ', '.join(offline), '90'))
-    write('主机使能与电机模式分开显示；模式0锁定、1为FOC。未标定不显示机械角。')
+
 
 
 def calibrate(name=None):
-    """四次手动采样；回中通过后由robotd自动保存，不额外发送运动指令。"""
+    """手动记录零位和两端，保存时各扣 3°，每侧至少保留 1°。"""
+    reply = query('status')
+    if reply.startswith('ERR'):
+        sys.exit(reply)
+    rows = [dict(item.split('=', 1) for item in line.split()) for line in reply.splitlines()[1:]]
     if name is None:
-        reply = query('status')
-        if reply.startswith('ERR'):
-            sys.exit(reply)
-        for line in reply.splitlines()[1:]:
-            row = dict(item.split('=', 1) for item in line.split())
-            print(f"ID={row['id']} {row['name']} 在线={row['online']}")
-        name = input('选择舵机名称或ID：').strip()
-    print('标定：机械零点 → 远端（正方向）→ 近端 → 回中±5°，通过后自动保存。')
-    print('进入标定会取消该舵机的位置控制，继续模式0查询；模式0是锁定，不是撤力。')
-    print('请支撑机构并手动摆位；程序不自动寻找端点，也不自动扣除角度余量。')
+        for row in rows[:10]:
+            print(f"ID={row['id']} {row['name']:<16} 在线={row['online']} 已标定={row['calibrated']} 输出角={float(row['output_degrees']):6.2f}°")
+        name = input('选择舵机名称或ID（0~9）：').strip()
+    row = next((r for r in rows if name in (r['name'], r['id'])), None)
+    hint = JOINT_HINTS.get(row['name'], '沿模型正方向摆动') if row else ''
+    print('安全标定：零位 → 模型正向安全端点 → 负向安全端点 → 保存（扣 3°）。')
+    if hint:
+        print(color('本轴方向提示：' + hint, '36'))
     reply = query(f'joint calibrate {name} begin')
     print(reply)
     if reply.startswith('ERR'):
         return 1
     saved = False
     try:
-        for action, prompt in [
-            ('zero', '摆到机械零点'), ('upper', '摆到远端（定义为正方向）'),
-            ('lower', '摆到近端'), ('center', '回到第一次记录的机械零点，允许±5°')]:
+        steps = [
+            ('zero', '1/4 摆到直角尺基准位（或输入 r 复用已记录基准位）'),
+            ('upper', f'2/4 摆到模型正向安全端点（{hint or "正方向"}）'),
+            ('lower', '3/4 摆到模型负向安全端点'),
+            ('center', '4/4 保存（自动换算 stand 零点并两端扣 3°）'),
+        ]
+        for action, prompt in steps:
             while True:
-                input(prompt + '，回车采样（Ctrl+C取消）：')
-                reply = query(f'joint calibrate {name} {action}')
+                ans = input(prompt + '，回车采样（Ctrl+C取消）：').strip().lower()
+                if action == 'zero' and ans == 'r':
+                    reply = query(f'joint calibrate {name} reuse-zero')
+                else:
+                    reply = query(f'joint calibrate {name} {action}')
                 print(reply)
                 if not reply.startswith('ERR'):
                     break
@@ -97,15 +119,17 @@ def calibrate(name=None):
                 pass
 
 
-
 def main():
     args = sys.argv[1:]
     if not args or args == ['--help']:
-        print('用法：robotctl status [ID] | watch | raw-status')
+        print('用法：robotctl status [ID] | status-json | watch | raw-status')
         print('      robotctl joints | joint status/arm/home/stop NAME | joint calibrate [NAME或ID]')
-        print('      robotctl joint params NAME [KP KD]（输出端单位，设置即保存）')
-        print('      robotctl joint move NAME DEGREES | lock-all | lock ID | clear-timeout ID')
-        print('arm保持当前位置；move覆盖目标，非法角度忽略；错误仅显示，stop主动停用。')
+        print('      robotctl calibrate-zero-all                    （一键零力矩采集未标定在线 0~9 轴 stand 零位）')
+        print('      robotctl joint params NAME [KP KD]             （输出端单位，设置即保存）')
+        print('      robotctl joint move NAME DEGREES               （斜坡限速 + 力矩护栏保护）')
+        print('      robotctl fast-mode 0|1')
+        print('      robotctl relax-all | home-all | clear-timeout ID')
+        print('      robotctl policy start | dry-run | stop | trace | select MODEL | cmd VX VY WZ')
         return 0
     if args == ['joints']:
         reply = query('status')
@@ -114,17 +138,16 @@ def main():
         for line in reply.splitlines()[1:]:
             row = dict(item.split('=', 1) for item in line.split())
             limits = f"[{row['min_deg']}, {row['max_deg']}]°" if row['calibrated'] == '1' else '未标定'
-            print(f"ID={row['id']} {row['name']} calibrated={row['calibrated']} "
-                  f"enabled={row['enabled']} online={row['online']} limits={limits}")
+            print(f"ID={row['id']} {row['name']:<16} calibrated={row['calibrated']} "
+                  f"enabled={row['enabled']} online={row['online']} out={float(row['output_degrees']):6.2f}° limits={limits}")
         return 0
     if args == ['joint', 'calibrate']:
         return calibrate()
-    if len(args) == 3 and args[0] == 'joint':
-        if args[1] == 'calibrate':
+    if len(args) >= 3 and args[0] == 'joint' and args[1] == 'calibrate':
+        if len(args) == 3:
             return calibrate(args[2])
-        if args[1] == 'reference':
-            sys.exit('reference已移除；回中确认并入标定，日常直接执行 joint arm NAME')
-        elif args[1] == 'status':
+    if len(args) == 3 and args[0] == 'joint':
+        if args[1] == 'status':
             reply = query('status')
             if reply.startswith('ERR'):
                 sys.exit(reply)
@@ -145,17 +168,15 @@ def main():
             sys.exit('watch需要交互终端；保存数据请使用raw-status')
         try:
             if watching:
-                # 切换备用屏幕，退出恢复原终端内容和光标。
                 print('\033[?1049h\033[?25l', end='', flush=True)
             while True:
                 reply = query('status')
                 if reply.startswith('ERR'):
                     sys.exit(reply)
                 if watching:
-                    # 先在内存生成整帧；不清空旧画面，覆盖后只清理行尾和多余旧行。
                     frame = io.StringIO()
                     display(reply, output=frame)
-                    frame.write('每0.05秒刷新；Ctrl+C仅退出查看，不停止电机。')
+                    frame.write('每0.05秒刷新；Ctrl+C仅退出查看，不改变电机状态。')
                     sys.stdout.write('\033[H' + '\033[K\n'.join(frame.getvalue().splitlines()) + '\033[J')
                     sys.stdout.flush()
                 elif args[0] == 'raw-status':
@@ -182,6 +203,6 @@ if __name__ == '__main__':
     except ValueError as error:
         sys.exit(str(error))
     except FileNotFoundError:
-        sys.exit('无法连接 robotd：通信入口不存在。请先运行 sudo systemctl start microduck-control.service')
+        sys.exit('无法连接 robotd：通信入口不存在。')
     except OSError as error:
         sys.exit('无法访问robotd: %s' % error)

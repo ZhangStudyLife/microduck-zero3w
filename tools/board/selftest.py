@@ -136,8 +136,8 @@ def main():
     elif mode:
         check(f"{control} enabled and active",
               lambda: mode in ("enabled", "enabled-runtime") and command("systemctl", "is-active", control) == "active")
-        path = Path("/run/microduck/control/control.sock")
-        check(str(path), path.is_socket)
+        for path in ("@CONTROL_SOCK@", "@CONTROL_STATE_SOCK@"):
+            check(path, Path(path).is_socket)
     for path in ("@CAM_STATE_SOCK@", "@CAM_CONTROL_SOCK@", "@CAM_STREAM_SOCK@", "@IMU_STATE_SOCK@",
                  "@IMU_FAST_SOCK@", "@IMU_CONTROL_SOCK@", "@GAMEPAD_STATE_SOCK@", "@GAMEPAD_FAST_SOCK@",
                  "@GAMEPAD_CONTROL_SOCK@", "@VOICE_SOCK@"):

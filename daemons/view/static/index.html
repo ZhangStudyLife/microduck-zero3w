@@ -8,6 +8,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230a0b0d'/%3E%3Crect x='9' y='9' width='14' height='14' rx='4' fill='%233be3ae'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/view.css">
   <script src="/static/scene.js" defer></script>
+  <script src="/static/viewer3d.js" defer></script>
   <script src="/static/view.js" defer></script>
 </head>
 <body>
@@ -22,6 +23,7 @@
         <button type="button" role="tab" id="tab-imu" aria-selected="false" aria-controls="page-imu" data-tab="imu" tabindex="-1">IMU</button>
         <button type="button" role="tab" id="tab-cam" aria-selected="false" aria-controls="page-cam" data-tab="cam" tabindex="-1">摄像头</button>
         <button type="button" role="tab" id="tab-voice" aria-selected="false" aria-controls="page-voice" data-tab="voice" tabindex="-1">语音</button>
+        <button type="button" role="tab" id="tab-control" aria-selected="false" aria-controls="page-control" data-tab="control" tabindex="-1">舵机</button>
       </nav>
       <div class="header-status">
         <div class="pill" id="active-link"><span class="dot"></span><span>连接中</span></div>
@@ -643,6 +645,76 @@
           </section>
         </aside>
       </div>
+    </section>
+
+    <section id="page-control" role="tabpanel" aria-labelledby="tab-control" hidden>
+      <div class="ctrl-layout">
+        <div class="panel ctrl-stage">
+          <div class="ctrl-viewport">
+            <canvas id="ctrl-canvas" aria-label="小鸭子三维视图"></canvas>
+            <div class="ctrl-overlay">
+              <span class="mono" id="ctrl-status">离线预览</span>
+              <div class="ctrl-tools">
+                <button id="ctrl-fast" type="button" aria-pressed="false" title="关闭 30°/s 限速，使用快速响应">高速响应</button>
+                <button id="ctrl-follow" type="button" aria-pressed="false">跟随 IMU</button>
+                <button id="ctrl-reset" type="button">复位视角</button>
+              </div>
+            </div>
+            <output id="ctrl-error" role="status"></output>
+          </div>
+          <div class="ctrl-policy">
+            <select id="policy-model" aria-label="策略模型" title="切换策略模型" disabled></select>
+            <button id="policy-toggle" type="button" disabled>启动策略</button>
+            <button id="policy-dry" type="button" disabled>影子测试</button>
+            <span id="policy-state" class="mono">策略 待机</span>
+            <strong id="policy-reason" role="status"></strong>
+          </div>
+          <div class="ctrl-footer">
+            <button id="ctrl-relax" type="button" aria-keyshortcuts="Escape" title="全部撤力 (Esc)">全部撤力</button>
+            <button id="ctrl-home" type="button">全部回零</button>
+            <button id="ctrl-zero" type="button">全机采零</button>
+          </div>
+        </div>
+        <div class="panel ctrl-axes">
+          <h2>右腿 0–4</h2>
+          <div id="ctrl-right"></div>
+          <h2>左腿 5–9</h2>
+          <div id="ctrl-left"></div>
+        </div>
+      </div>
+      <template id="ctrl-axis">
+        <div class="ctrl-axis">
+          <div class="ctrl-row">
+            <button class="ctrl-select" type="button" aria-expanded="false">
+              <span class="ctrl-id mono"></span><span class="ctrl-name"></span><span class="ctrl-deg mono">--</span>
+            </button>
+            <input type="range" value="0" step="0.1">
+            <span class="ctrl-dot" role="img"></span>
+          </div>
+          <div class="ctrl-detail" hidden>
+            <form class="ctrl-actions">
+              <button data-act="arm" type="button">使能</button>
+              <button data-act="home" type="button">回零</button>
+              <label>Kp <input name="kp" type="number" min="0" step="any" required></label>
+              <label>Kd <input name="kd" type="number" min="0" step="any" required></label>
+              <button type="submit">保存</button>
+            </form>
+            <div class="ctrl-feedback mono"><span></span> <strong></strong></div>
+            <div class="ctrl-cal">
+              <div>
+                <button type="button" data-step="begin">开始</button>
+                <button type="button" data-step="zero">直角尺位</button>
+                <button type="button" data-step="reuse-zero">复用基准</button>
+                <button type="button" data-step="upper">正向</button>
+                <button type="button" data-step="lower">负向</button>
+                <button type="button" data-step="center">保存(扣3°)</button>
+                <button type="button" data-step="cancel">取消</button>
+              </div>
+              <small></small>
+            </div>
+          </div>
+        </div>
+      </template>
     </section>
   </main>
 

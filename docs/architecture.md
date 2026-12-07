@@ -13,7 +13,7 @@
 | `microduck-gamepad` | 读蓝牙手柄输入、发振动 | `gamepad/state.sock`、`state-1khz.sock`、`control.sock` |
 | `microduck-voice` | 本地语音唤醒 + 云端/离线识别 | `voice/fridayd.sock` |
 | `microduck-view` | 8080 端口网页调试台，汇总上面几个服务 | 监听 TCP `8080` |
-| `microduck-control` | S288 舵机总线调度与关节控制（默认关闭） | `control/control.sock` |
+| `microduck-control` | S288 舵机总线调度与关节控制（默认关闭） | `control/control.sock`（命令）、`control/state.sock`（25 Hz 关节和策略状态） |
 
 公共 C++ 头文件都在 `libs/*/include/microduck/`，所有 socket 和配置路径统一定义在 `libs/ipc/include/microduck/ipc/paths.hpp`。
 
@@ -26,6 +26,10 @@
 | `/etc/microduck/voice.conf` | 语音唤醒和识别配置 |
 | `/etc/microduck/secrets.env` | 豆包 API 密钥，需手动创建（`root:root`，权限 `0600`） |
 | `/var/lib/microduck/control/joints.conf` | 舵机关节标定数据（升级软件不会覆盖） |
+| `/usr/share/microduck/control/policy/` | 软件包自带的 ONNX 模型与 manifest，供首次安装和回归测试使用 |
+| `/var/lib/microduck/control/policy/` | 板端默认模型，tmpfiles 只复制缺少的文件 |
+| `/var/lib/microduck/control/policies/` | 每个自定义模型占一个子目录，`active_model.txt` 保存所选名称 |
+| `/var/lib/microduck/control/policy_logs/` | 策略每次运行的 CSV，属主 `microduck:microduck` |
 | `/usr/share/microduck/models/voice/` | 默认自带的语音唤醒模型和唤醒词 |
 | `/usr/share/microduck/models/asr/` | VAD 模型和按需下载的离线识别模型 |
 | `/usr/share/microduck/view/static/` | 网页调试台静态资源 |
@@ -73,7 +77,7 @@ cmake -S . -B build -DCMAKE_INSTALL_PREFIX=/usr -DMICRODUCK_BUILD_LOCAL_ASR=ON
 cmake --build build
 ```
 
-每个模块都有对应的 `MICRODUCK_BUILD_*` 开关（如 `CAM`、`IMU`、`GAMEPAD`、`VOICE`、`VIEW`、`CONTROL`、`TOOLS`、`BSP`），默认全开。如果把 `VOICE` 和 `LOCAL_ASR` 都关掉，可以不装语音 SDK 直接编其他模块。
+每个模块都有对应的 `MICRODUCK_BUILD_*` 开关（如 `CAM`、`IMU`、`GAMEPAD`、`VOICE`、`VIEW`、`CONTROL`、`TOOLS`、`BSP`），默认全开。`CONTROL` 使用 json-c 和 ONNX Runtime。Debian 构建从 `microduck-speech-runtime-dev` 获取头文件和库，`dh_shlibdeps` 生成运行依赖，`robotd` 通过安装时的 RPATH 加载多架构目录下的 `microduck/libonnxruntime.so`。`VOICE` 或 `LOCAL_ASR` 还需 Sherpa-ONNX。将 `MICRODUCK_BUILD_CONTROL`、`MICRODUCK_BUILD_VOICE`、`MICRODUCK_BUILD_LOCAL_ASR` 同时设为 `OFF` 即可在无推理 SDK 的环境编译其余模块。`MICRODUCK_SPEECH_RUNTIME_DIR` 可指定含 `include/` 和 `lib/` 的本地 SDK。
 
 所有外部下载依赖都有锁文件做版本和哈希校验：
 

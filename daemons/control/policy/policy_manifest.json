@@ -1,0 +1,524 @@
+{
+  "schema": "microduck.real.v2",
+  "model": "cad_full.xml",
+  "model_sha256": "d447002c14094a91ac87ecf80d3aa76a9a08d4022b250b5f565c3f9b8a717065",
+  "sha256": "da3a8443aa5356391ad367bd615a93cbb35a2fbded4079d0304aceaee4c058cf",
+  "observation_fields": [
+    "cmd_vx_vy_wz",
+    "gravity_body",
+    "gyro_body",
+    "joint_rad_bus",
+    "joint_rad_s_bus",
+    "previous_clipped_action",
+    "sin_phase",
+    "cos_phase"
+  ],
+  "history": "oldest_first",
+  "frame_size": 41,
+  "history_length": 5,
+  "input_size": 205,
+  "joint_order": [
+    "right_ankle",
+    "right_knee",
+    "right_hip_pitch",
+    "right_hip_roll",
+    "right_hip_yaw",
+    "left_ankle",
+    "left_knee",
+    "left_hip_pitch",
+    "left_hip_roll",
+    "left_hip_yaw"
+  ],
+  "physics_dt": 0.001,
+  "policy_hz": 50,
+  "action_scale": 0.35,
+  "alpha": 0.65,
+  "lane": "smooth_hw",
+  "seed": 333,
+  "training": {
+    "update": 250,
+    "steps": 294912000,
+    "seconds": 1854.958,
+    "stage": 2,
+    "continued_from": 0,
+    "control_sps": 158986,
+    "last_sps": 161200,
+    "sim_sps": 163489,
+    "finite": true,
+    "success": 0.9375,
+    "episodes": 8385,
+    "passed": 8002,
+    "falls": 86,
+    "landings": 45149,
+    "reward": 4.717,
+    "torch_reserved_mib": 996,
+    "worlds": 24576,
+    "uuid": "GPU-40bfab85-18ac-6dba-af7b-74b2a66b6f2b"
+  },
+  "parity": {
+    "flight": {
+      "ctrl": 4.07298406113199e-09,
+      "qpos": 5.4664148096961185e-08,
+      "qvel": 3.0469894696238953e-07
+    },
+    "stand": {
+      "ctrl": 5.426035995514944e-09,
+      "qpos": 4.447052527022077e-05,
+      "qvel": 0.06048538456215495
+    },
+    "loaded": {
+      "ctrl": 5.426035995514944e-09,
+      "qpos": 4.830651948587572e-05,
+      "qvel": 0.048306519508158334
+    }
+  },
+  "initial_policy_sha256": null,
+  "train_model_sha256": "7faa1575b294b2f518c63cea679dbea7dac16f4de78c75ade0e20308c7d6f046",
+  "software": {
+    "mujoco": "3.10.0",
+    "mujoco-warp": "3.8.1",
+    "warp-lang": "1.12.0",
+    "torch": "2.9.1",
+    "onnx": "1.22.0",
+    "onnxruntime": "1.24.4"
+  },
+  "stand_rad": [
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0,
+    0.0
+  ],
+  "joint_range_rad": [
+    [
+      -0.2428618025281,
+      0.6298028234691
+    ],
+    [
+      -0.6556337186014,
+      0.470103648935
+    ],
+    [
+      -0.6467972222859,
+      0.4004003289107
+    ],
+    [
+      -0.3804747341326,
+      0.3176569666651
+    ],
+    [
+      -0.3936575285276,
+      0.653540022669
+    ],
+    [
+      -0.08616729518807,
+      0.7864973308091
+    ],
+    [
+      -0.4642114772515,
+      0.6789791828048
+    ],
+    [
+      -0.9228313232455,
+      0.1243662279511
+    ],
+    [
+      -0.2949638280236,
+      0.4031678727742
+    ],
+    [
+      -0.6624883136969,
+      0.3847092374997
+    ]
+  ],
+  "phase_hz": 1.8,
+  "torso_to_body": [
+    "-y",
+    "x",
+    "z"
+  ],
+  "cpu_delay_ms": 3,
+  "scenarios": [
+    {
+      "case": "stand",
+      "seconds": 10.0,
+      "fell": false,
+      "passed": true,
+      "original_passed": true,
+      "posture": {
+        "passed": true,
+        "recovery_s": 0.0,
+        "mean_deg": [
+          -0.16661156959409662,
+          -1.1798400744551982
+        ],
+        "peak_abs_deg": [
+          0.19760269121290766,
+          1.2121330190791193
+        ],
+        "foot_contact_fraction": [
+          1.0,
+          1.0
+        ],
+        "double_support_fraction": 1.0,
+        "max_drift_mm": 8.297832532529268,
+        "final_window_drift_mm": 0.31437429955716284,
+        "hip_roll_mean_deg": [
+          2.2926787338927865,
+          1.8409337928070795
+        ]
+      },
+      "mean_velocity": [
+        -5.984605304713539e-06,
+        0.0008632567425042682,
+        0.0032746706599378504
+      ],
+      "max_lift_mm": [
+        0.0,
+        0.0
+      ],
+      "mean_step_lift_mm": [
+        null,
+        null
+      ],
+      "steps": [
+        0,
+        0
+      ],
+      "alternations": 0,
+      "drift_mm": 8.297832532529268,
+      "contact_slip_mps": 0.0014012933730162946
+    },
+    {
+      "case": "push_recovery",
+      "seconds": 10.0,
+      "fell": false,
+      "passed": true,
+      "original_passed": true,
+      "posture": {
+        "passed": true,
+        "recovery_s": 0.0,
+        "mean_deg": [
+          -0.17621832140539373,
+          -1.189885072478862
+        ],
+        "peak_abs_deg": [
+          0.2053521811850837,
+          1.2201566550653424
+        ],
+        "foot_contact_fraction": [
+          1.0,
+          1.0
+        ],
+        "double_support_fraction": 1.0,
+        "max_drift_mm": 2.8222875419400744,
+        "final_window_drift_mm": 0.2954910077382239,
+        "hip_roll_mean_deg": [
+          2.3568393314178544,
+          1.8064126010984758
+        ]
+      },
+      "mean_velocity": [
+        1.2555340993866492e-06,
+        0.0008611199009017708,
+        0.0030030403096145382
+      ],
+      "max_lift_mm": [
+        0.0,
+        0.0
+      ],
+      "mean_step_lift_mm": [
+        null,
+        null
+      ],
+      "steps": [
+        0,
+        0
+      ],
+      "alternations": 0,
+      "drift_mm": 8.351901673649834,
+      "contact_slip_mps": 0.001416217519386731
+    },
+    {
+      "case": "forward",
+      "seconds": 10.0,
+      "fell": false,
+      "passed": true,
+      "original_passed": true,
+      "posture": null,
+      "mean_velocity": [
+        0.14915325838838783,
+        0.015916072176857237,
+        0.1325719170185974
+      ],
+      "max_lift_mm": [
+        20.530910985817037,
+        20.608438011392987
+      ],
+      "mean_step_lift_mm": [
+        19.66735538909108,
+        18.89321480451535
+      ],
+      "steps": [
+        18,
+        18
+      ],
+      "alternations": 35,
+      "drift_mm": 1482.0247928548229,
+      "contact_slip_mps": 0.03406113980292222
+    },
+    {
+      "case": "backward",
+      "seconds": 10.0,
+      "fell": false,
+      "passed": true,
+      "original_passed": true,
+      "posture": null,
+      "mean_velocity": [
+        -0.09608584618060007,
+        -0.029346933694033375,
+        0.10568708515769712
+      ],
+      "max_lift_mm": [
+        17.464897267502494,
+        20.373470907549876
+      ],
+      "mean_step_lift_mm": [
+        16.96359688998558,
+        19.73308112374418
+      ],
+      "steps": [
+        18,
+        18
+      ],
+      "alternations": 35,
+      "drift_mm": 983.6436695854254,
+      "contact_slip_mps": 0.029355046373371906
+    },
+    {
+      "case": "left",
+      "seconds": 10.0,
+      "fell": false,
+      "passed": true,
+      "original_passed": true,
+      "posture": null,
+      "mean_velocity": [
+        -0.008781407894542102,
+        0.061094021246376806,
+        -0.03886641088062652
+      ],
+      "max_lift_mm": [
+        20.124337771507165,
+        23.25312243055225
+      ],
+      "mean_step_lift_mm": [
+        19.581475332704862,
+        22.462447667634038
+      ],
+      "steps": [
+        18,
+        18
+      ],
+      "alternations": 35,
+      "drift_mm": 648.2845171875294,
+      "contact_slip_mps": 0.024713258444361463
+    },
+    {
+      "case": "right",
+      "seconds": 10.0,
+      "fell": false,
+      "passed": true,
+      "original_passed": true,
+      "posture": null,
+      "mean_velocity": [
+        0.007799881310499633,
+        -0.0902903443963646,
+        0.15508095650201625
+      ],
+      "max_lift_mm": [
+        18.25226351922553,
+        18.31954995157263
+      ],
+      "mean_step_lift_mm": [
+        17.953545108018236,
+        17.919882180908047
+      ],
+      "steps": [
+        18,
+        18
+      ],
+      "alternations": 35,
+      "drift_mm": 779.35972844959,
+      "contact_slip_mps": 0.024646122465042716
+    },
+    {
+      "case": "turn_left",
+      "seconds": 10.0,
+      "fell": false,
+      "passed": true,
+      "original_passed": true,
+      "posture": null,
+      "mean_velocity": [
+        0.006211940290606858,
+        -0.014242612784711022,
+        0.6406956447572039
+      ],
+      "max_lift_mm": [
+        19.62314658254535,
+        19.37001191375294
+      ],
+      "mean_step_lift_mm": [
+        18.175959063052733,
+        18.823426543052282
+      ],
+      "steps": [
+        18,
+        18
+      ],
+      "alternations": 35,
+      "drift_mm": 36.85054672705461,
+      "contact_slip_mps": 0.019948737274934285
+    },
+    {
+      "case": "turn_right",
+      "seconds": 10.0,
+      "fell": false,
+      "passed": true,
+      "original_passed": true,
+      "posture": null,
+      "mean_velocity": [
+        0.009491125743261863,
+        -0.017092694927886464,
+        -0.5630958648979969
+      ],
+      "max_lift_mm": [
+        18.474267620075437,
+        19.249771824766956
+      ],
+      "mean_step_lift_mm": [
+        17.89493556100368,
+        18.621052844339978
+      ],
+      "steps": [
+        18,
+        18
+      ],
+      "alternations": 35,
+      "drift_mm": 45.02569560379746,
+      "contact_slip_mps": 0.03347957550082949
+    },
+    {
+      "case": "forward_to_zero",
+      "seconds": 10.0,
+      "fell": false,
+      "passed": true,
+      "original_passed": true,
+      "posture": {
+        "passed": true,
+        "recovery_s": 0.337,
+        "mean_deg": [
+          -0.22582522574361283,
+          -1.2412418314183604
+        ],
+        "peak_abs_deg": [
+          0.25160878131835807,
+          1.271101449208142
+        ],
+        "foot_contact_fraction": [
+          1.0,
+          1.0
+        ],
+        "double_support_fraction": 1.0,
+        "max_drift_mm": 22.085532324004486,
+        "final_window_drift_mm": 0.22232212718753622,
+        "hip_roll_mean_deg": [
+          2.686307885944854,
+          1.6270980304779314
+        ]
+      },
+      "mean_velocity": [
+        0.02926572681724784,
+        0.0006144255684110158,
+        0.00988924956116099
+      ],
+      "max_lift_mm": [
+        20.264579619709178,
+        19.530908967667607
+      ],
+      "mean_step_lift_mm": [
+        18.697947722925935,
+        18.311443946048666
+      ],
+      "steps": [
+        4,
+        4
+      ],
+      "alternations": 7,
+      "drift_mm": 296.2690321097052,
+      "contact_slip_mps": 0.004971452695769242
+    },
+    {
+      "case": "turn_to_zero",
+      "seconds": 10.0,
+      "fell": false,
+      "passed": true,
+      "original_passed": true,
+      "posture": {
+        "passed": true,
+        "recovery_s": 0.364,
+        "mean_deg": [
+          -0.17716056524408486,
+          -1.1908554329942898
+        ],
+        "peak_abs_deg": [
+          0.20610403728825838,
+          1.2209057180823988
+        ],
+        "foot_contact_fraction": [
+          1.0,
+          1.0
+        ],
+        "double_support_fraction": 1.0,
+        "max_drift_mm": 11.80112640580526,
+        "final_window_drift_mm": 0.2935047701066845,
+        "hip_roll_mean_deg": [
+          2.363109096178083,
+          1.8030244742209325
+        ]
+      },
+      "mean_velocity": [
+        0.0006703939330919812,
+        -0.0035210731364222364,
+        0.12432608561302394
+      ],
+      "max_lift_mm": [
+        19.62314658254535,
+        19.37001191375294
+      ],
+      "mean_step_lift_mm": [
+        18.340730770457544,
+        18.699121995213115
+      ],
+      "steps": [
+        4,
+        4
+      ],
+      "alternations": 7,
+      "drift_mm": 36.71563223130391,
+      "contact_slip_mps": 0.004849295066303088
+    }
+  ],
+  "onnx_max_abs": 1.9669532775878906e-06,
+  "parity_gate": {
+    "qpos_max_abs": 4.830651948587572e-05,
+    "torque_max_abs": 5.426035995514944e-09,
+    "qvel_max_abs": 0.06048538456215495,
+    "passed": true
+  },
+  "host_onnx_p95_ms": 0.05908625
+}

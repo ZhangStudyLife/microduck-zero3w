@@ -5,12 +5,22 @@ _robotctl() {
     cur=${COMP_WORDS[COMP_CWORD]}
 
     if ((COMP_CWORD == 1)); then
-        mapfile -t COMPREPLY < <(compgen -W 'status watch raw-status joints joint lock-all lock clear-timeout --help' -- "$cur")
+        mapfile -t COMPREPLY < <(compgen -W 'status status-json watch raw-status joints joint policy fast-mode home-all relax-all calibrate-zero-all clear-timeout --help' -- "$cur")
         return
     fi
 
     case ${COMP_WORDS[1]} in
-        status|lock|clear-timeout)
+        policy)
+            if ((COMP_CWORD == 2)); then
+                mapfile -t COMPREPLY < <(compgen -W 'start dry-run stop trace select cmd' -- "$cur")
+            fi
+            ;;
+        fast-mode)
+            if ((COMP_CWORD == 2)); then
+                mapfile -t COMPREPLY < <(compgen -W '0 1' -- "$cur")
+            fi
+            ;;
+        status|clear-timeout)
             if ((COMP_CWORD == 2)); then
                 mapfile -t COMPREPLY < <(compgen -W '0 1 2 3 4 5 6 7 8 9 10 11 12 13 14' -- "$cur")
             fi
@@ -21,9 +31,9 @@ _robotctl() {
             elif ((COMP_CWORD == 3)); then
                 conf=/var/lib/microduck/control/joints.conf
                 [[ -r $conf ]] || conf=/usr/share/microduck/control/joints.conf
-                names='0 1 2 3 4 5 6 7 8 9 10 11 12 13 14'
+                names='0 1 2 3 4 5 6 7 8 9'
                 if [[ -r $conf ]]; then
-                    names="$(awk '!/^[[:space:]]*(#|$)/ && NF >= 2 {print $2}' "$conf" 2>/dev/null) $names"
+                    names="$(awk '!/^[[:space:]]*(#|$)/ && NF >= 2 && $1 < 10 {print $2}' "$conf" 2>/dev/null) $names"
                 fi
                 mapfile -t COMPREPLY < <(compgen -W "$names" -- "$cur")
             fi

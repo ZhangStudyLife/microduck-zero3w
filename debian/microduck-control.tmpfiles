@@ -1,2 +1,7 @@
 d /var/lib/microduck/control 0750 microduck microduck -
+d /var/lib/microduck/control/policy 0750 microduck microduck -
+C /var/lib/microduck/control/policy/best_policy.onnx 0640 microduck microduck - /usr/share/microduck/control/policy/best_policy.onnx
+C /var/lib/microduck/control/policy/policy_manifest.json 0640 microduck microduck - /usr/share/microduck/control/policy/policy_manifest.json
+d /var/lib/microduck/control/policies 0750 microduck microduck -
+d /var/lib/microduck/control/policy_logs 0750 microduck microduck -
 C /var/lib/microduck/control/joints.conf 0600 microduck microduck - /usr/share/microduck/control/joints.conf
