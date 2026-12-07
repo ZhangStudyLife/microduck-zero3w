@@ -55,6 +55,12 @@ sudo systemctl start microduck-imu
 
 网页接口为同源 POST。向 `/api/imu/firmware` 提交 JSON `{}`，向 `/api/imu/flash` 提交 `application/octet-stream` 原始包（上限 57356 字节），通过现有 IMU SSE 流跟踪结果。
 
+### 舵机、3D 姿态与策略（`microduck-control`）
+
+舵机页加载 `microduck.json`、`microduck.bin` 和 `viewer3d.js` 绘制机器人，可选中关节查看反馈，或让机身跟随 IMU 姿态。控制服务启用后，`GET /api/events?module=control` 转发 `control/state.sock` 的 25 Hz 快照；`GET /api/control/status_json` 查询单次状态。
+
+策略面板经同源 `POST /api/control/policy` 向 `control/control.sock` 发命令。JSON 的 `action` 支持 `select`（附 `model`）、`dry_run`（实测反馈、零力矩）、`start`（带力矩）、`cmd`（附数值 `vx`、`vy`、`wz`）和 `stop`。面板显示选中模型、当前阶段及停止原因。开发脚本 `tools/export_model.py` 用于离线生成网页模型资源。
+
 ### 其他服务
 
 - **摄像头**：`/run/microduck/cam/{state,control,stream}.sock`，详见 [摄像头文档](../cam/README.md)。

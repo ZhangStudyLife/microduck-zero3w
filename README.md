@@ -49,6 +49,7 @@ sudo sh -c 'install -d -m 0755 /etc/apt/keyrings && curl -fsSL https://zhangstud
 ## 更多文档
 
 - [系统架构、打包与构建](docs/architecture.md)
+- [站立与步行策略、模型版本与实测记录](docs/walking-policy.md)
 - [语音唤醒板端实测](daemons/voice/BENCHMARK_REPORT.md)
 - [AIC8800 蓝牙断连卡死踩坑记录](docs/bluetooth-aic8800-notes.md)
 - [Wi-Fi / 蓝牙重启稳定性测试](tools/radio-audit/README.md)
