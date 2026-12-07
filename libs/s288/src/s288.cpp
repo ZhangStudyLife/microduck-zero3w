@@ -73,12 +73,13 @@ bool valid_reply(const uint8_t* p, unsigned id) {
 }
 }
 
-bool s288::exchange_spi(int tx_fd, int rx_fd, const uint8_t (&command)[20], uint8_t (&reply)[26],
-                        unsigned id, Clock::time_point deadline) {
+static bool exchange_spi_frame(int tx_fd, int rx_fd, const uint8_t (&command)[20], uint8_t (&reply)[26],
+                               unsigned id, Clock::time_point deadline, bool& transmitted) {
     uint8_t bits[30];
     encode_spi(command, bits);
     const ssize_t sent = ::write(tx_fd, bits, sizeof bits);
     if (sent != sizeof bits) { if (sent >= 0) errno = EIO; return false; }
+    transmitted = true;
     uint8_t buffer[128];
     size_t used = 0, pos = 0;
     for (;;) {
@@ -104,6 +105,11 @@ bool s288::exchange_spi(int tx_fd, int rx_fd, const uint8_t (&command)[20], uint
             pos = 0;
         }
     }
+}
+bool s288::exchange_spi(int tx_fd, int rx_fd, const uint8_t (&command)[20], uint8_t (&reply)[26],
+                        unsigned id, Clock::time_point deadline) {
+    bool transmitted = false;
+    return exchange_spi_frame(tx_fd, rx_fd, command, reply, id, deadline, transmitted);
 }
 void S288Bus::close() {
     int saved = errno;
@@ -137,6 +143,12 @@ bool S288Bus::valid_command(unsigned id, const S288Command& c) {
 }
 bool S288Bus::exchange(unsigned id, const S288Command& c, bool timeout_protection,
                        S288State& s, std::chrono::microseconds wait) {
+    bool transmitted;
+    return exchange(id, c, timeout_protection, s, wait, transmitted);
+}
+bool S288Bus::exchange(unsigned id, const S288Command& c, bool timeout_protection,
+                       S288State& s, std::chrono::microseconds wait, bool& transmitted) {
+    transmitted = false;
     if (wait.count() <= 0 || !valid_command(id, c)) { errno = EINVAL; return false; }
     auto end = Clock::now()+wait;
     if (ioctl(rx_fd_,TCFLSH,TCIFLUSH) < 0) return false;
@@ -147,9 +159,11 @@ bool S288Bus::exchange(unsigned id, const S288Command& c, bool timeout_protectio
     put(tx+12,std::lround(c.kp*1280000),2); put(tx+14,std::lround(c.kd*128000000),2);
     put(tx+16,crc(tx,16),4);
     if (tx_fd_ < 0) {
-        if (!transfer(rx_fd_,tx,20,true,end) || !transfer(rx_fd_,rx,26,false,end)) return false;
+        if (!transfer(rx_fd_,tx,20,true,end)) return false;
+        transmitted = true;
+        if (!transfer(rx_fd_,rx,26,false,end)) return false;
         if (!valid_reply(rx, id)) { errno = EPROTO; return false; }
-    } else if (!s288::exchange_spi(tx_fd_, rx_fd_, tx, rx, id, end)) return false;
+    } else if (!exchange_spi_frame(tx_fd_, rx_fd_, tx, rx, id, end, transmitted)) return false;
     s.id = rx[2]&15; s.mode = (rx[2]>>4)&7; s.timeout = rx[2]>>7;
     s.case_temp = int(signed_get(rx+3,1)); s.winding_temp = rx[4]; s.voltage = rx[5]*0.5;
     s.rotor_torque = double(signed_get(rx+6,2))/256000; s.rotor_speed = double(signed_get(rx+8,2))*(2*pi/2.56);
