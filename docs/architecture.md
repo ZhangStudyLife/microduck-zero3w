@@ -46,7 +46,7 @@
 | `libmicroduck0` / `libmicroduck-dev` | S288、IMU、音频、语音的共享库和 C++ 开发头文件 |
 | `microduck-tools` | 底层命令行工具、板端自检 `microduck-selftest`、离线模型安装器 `microduck-asr-model` |
 | `microduck-cam` / `imu` / `gamepad` / `voice` / `view` / `control` | 对应的守护进程、systemd 服务和配套控制命令（`camctl`、`gamepadctl`、`fridayctl`、`robotctl`） |
-| `microduck-speech-runtime` / `-dev` / `microduck-voice-models` | 单独打包的 Sherpa-ONNX、ONNX Runtime 运行库与基础语音模型 |
+| `microduck-speech-runtime` / `-dev` / `microduck-voice-models` / `microduck-asr-default` | 单独打包的 Sherpa-ONNX、ONNX Runtime 运行库、精简中英唤醒/VAD 与默认轻量离线 ASR 模型 |
 | `microduck-zero3w-full` | 一键安装上面全部内容的元包 |
 
 ## 自己编译与打包
@@ -57,6 +57,7 @@
 # 1. 先下载并打语音运行库和模型包
 packaging/speech-runtime/build-deb.sh /srv/microduck/debs
 packaging/voice-models/build-deb.sh /srv/microduck/debs
+packaging/asr-default/build-deb.sh /srv/microduck/debs
 
 # 2. 装上语音运行库开发包和主项目构建依赖
 sudo apt install /srv/microduck/debs/microduck-speech-runtime*.deb

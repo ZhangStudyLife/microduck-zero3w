@@ -1,3 +1,17 @@
+microduck (0.1.7) bookworm; urgency=medium
+
+  * Slim microduck-voice-models (0.2.0) to a single bilingual INT8 wake-word
+    model (sherpa-zhen-c16-int8) plus Silero VAD, and default voice config to
+    bilingual wake-word with local streaming ASR.
+  * Package cpu-zipformer-small as an independent fixed-version Debian package
+    (microduck-asr-default 0.1.0), recommended by microduck-voice and
+    pre-installed in official images.
+  * Upgrade microduck-asr-model with verified hf-mirror.com single-file
+    downloads, upstream fallback, curl resume, /etc/microduck/asr-mirrors.conf,
+    and --mirror / --url / --from overrides.
+
+ -- ZhangStudyLife <174326754+ZhangStudyLife@users.noreply.github.com>  Wed, 09 Dec 2026 17:05:00 +0800
+
 microduck (0.1.6) bookworm; urgency=medium
 
   * Redesign MicroDuck web console with Apple Liquid Glass UI, WebGL2

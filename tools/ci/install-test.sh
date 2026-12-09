@@ -32,7 +32,7 @@ apt-get update --error-on=any
 # A PR built from an unchanged changelog can sort below the stable release.
 printf 'Package: src:microduck\nPin: version %s\nPin-Priority: 1001\n' "$new" > /tmp/microduck-ci.pref
 apt-get -o Dir::Etc::preferences=/tmp/microduck-ci.pref install -y --no-install-recommends \
-    "microduck-zero3w-full=$new" "libmicroduck-dev=$new" microduck-speech-runtime-dev
+    "microduck-zero3w-full=$new" "libmicroduck-dev=$new" microduck-speech-runtime-dev microduck-asr-default
 test "$(systemctl --root=/ get-default)" = multi-user.target
 overlay=/boot/dtbo/rk3568-uart3-m0.dtbo
 custom=/boot/dtbo/microduck-audio.dtbo
@@ -95,6 +95,9 @@ PYTHONPYCACHEPREFIX=/tmp/microduck-pycache python3 -m py_compile /usr/bin/microd
 gamepadctl --help | grep -Fq 'microduck-gamepad'
 runuser -u microduck -- python3 -c 'import runpy; assert runpy.run_path("/usr/bin/microduck-selftest")["apt_source"]()'
 test "$(microduck-asr-model | wc -l)" -eq 6
+microduck-asr-model cpu-zipformer-small | grep -Fq 'cpu-zipformer-small: verified 4 installed files'
+test -f /usr/share/microduck/models/voice/sherpa_zhen/encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx
+test ! -e /usr/share/microduck/models/voice/sherpa_en
 for cmd in gamepadctl camctl fridayctl robotctl microduck-selftest microduck-asr-model \
     s288ctl at32-imuctl micctl speakerctl doubao-asrctl asrctl; do
     comp=/usr/share/bash-completion/completions/$cmd
@@ -122,6 +125,7 @@ bash -c '
     check_comp robotctl right_ankle robotctl joint status right_a
     check_comp microduck-selftest --offline microduck-selftest --o
     check_comp microduck-asr-model cpu-paraformer microduck-asr-model cpu-p
+    check_comp microduck-asr-model --mirror microduck-asr-model --m
     check_comp at32-imuctl firmware at32-imuctl firm
     check_comp at32-imuctl flash at32-imuctl fla
     check_comp at32-imuctl euler at32-imuctl set data = eu

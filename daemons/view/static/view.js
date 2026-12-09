@@ -792,19 +792,19 @@ const ASR_META = [
 ];
 
 const VOICE_DEFAULT_CFG = {
-  kws_engine: "sherpa-en-int8",
-  thresh: 0.25,
+  kws_engine: "sherpa-zhen-c16-int8",
+  thresh: 0.20,
   boost: 1.5,
   cons: 3,
   cooldown_ms: 1200,
   threads: 1,
   agc: true,
   gain: 16,
-  verify: true,
+  verify: false,
   ding: true,
   preroll: 2000,
   hot: 6000,
-  asr_primary: "doubao-2.0",
+  asr_primary: "cpu-zipformer-small",
   asr_secondary: "",
   asr_threads: 2
 };
@@ -812,7 +812,7 @@ const VOICE_DEFAULT_CFG = {
 const VOICE_PRESETS = {
   cloud: {
     name: "主力·豆包",
-    patch: { kws_engine: "sherpa-en-int8", thresh: 0.25, boost: 1.5, threads: 1, asr_primary: "doubao-2.0", asr_secondary: "", verify: false, agc: true, gain: 16, hot: 6000 }
+    patch: { kws_engine: "sherpa-zhen-c16-int8", thresh: 0.20, boost: 1.5, threads: 1, asr_primary: "doubao-2.0", asr_secondary: "", verify: false, agc: true, gain: 16, hot: 6000 }
   },
   local: {
     name: "纯本地离线",
@@ -820,7 +820,7 @@ const VOICE_PRESETS = {
   },
   ab: {
     name: "云端 vs 本地",
-    patch: { kws_engine: "sherpa-en-int8", thresh: 0.25, boost: 1.5, threads: 1, asr_primary: "doubao-2.0", asr_secondary: "cpu-zipformer-small", asr_threads: 2, verify: false, agc: true, gain: 16, hot: 6000 }
+    patch: { kws_engine: "sherpa-zhen-c16-int8", thresh: 0.20, boost: 1.5, threads: 1, asr_primary: "doubao-2.0", asr_secondary: "cpu-zipformer-small", asr_threads: 2, verify: false, agc: true, gain: 16, hot: 6000 }
   }
 };
 
@@ -847,8 +847,8 @@ const voiceLiveSession = {
   active: false
 };
 const voiceSlotLoad = {
-  kws: { state: "ready", backend: "sherpa-en-int8", elapsed_ms: 0, load_ms: 0, error: "" },
-  primary: { state: "ready", backend: "doubao-2.0", elapsed_ms: 0, load_ms: 0, error: "" },
+  kws: { state: "ready", backend: "sherpa-zhen-c16-int8", elapsed_ms: 0, load_ms: 0, error: "" },
+  primary: { state: "ready", backend: "cpu-zipformer-small", elapsed_ms: 0, load_ms: 0, error: "" },
   secondary: { state: "idle", backend: "", elapsed_ms: 0, load_ms: -1, error: "" }
 };
 const voiceStateLabels = {

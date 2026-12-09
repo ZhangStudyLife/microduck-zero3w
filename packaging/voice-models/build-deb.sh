@@ -16,7 +16,7 @@ Architecture: all
 Maintainer: MicroDuck maintainers <microduck@localhost>
 Section: sound
 Priority: optional
-Description: MicroDuck English, bilingual and TCN wake-word models and Silero VAD
+Description: MicroDuck bilingual INT8 wake-word model and Silero VAD
 EOF
 chmod 0755 "$pkg" "$pkg/DEBIAN"
 dpkg-deb --root-owner-group --build "$pkg" "$out"

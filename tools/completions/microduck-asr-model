@@ -10,11 +10,19 @@ _microduck_asr_model() {
         mapfile -t COMPREPLY < <(compgen -d -- "$cur")
         return
     fi
-    if [[ $cur == -* ]]; then
-        mapfile -t COMPREPLY < <(compgen -W '--directory --help' -- "$cur")
+    if [[ $prev == --from ]]; then
+        compopt -o filenames 2>/dev/null || true
+        mapfile -t COMPREPLY < <(compgen -f -- "$cur")
         return
     fi
-    mapfile -t COMPREPLY < <(compgen -W 'cpu-paraformer cpu-zipformer cpu-zipformer-small rknn-paraformer vad-paraformer vad-sensevoice --directory --help' -- "$cur")
+    if [[ $prev == --mirror || $prev == --url || $prev == --timeout ]]; then
+        return
+    fi
+    if [[ $cur == -* ]]; then
+        mapfile -t COMPREPLY < <(compgen -W '--directory --mirror --url --from --timeout --no-mirror --help' -- "$cur")
+        return
+    fi
+    mapfile -t COMPREPLY < <(compgen -W 'cpu-paraformer cpu-zipformer cpu-zipformer-small rknn-paraformer vad-paraformer vad-sensevoice --directory --mirror --url --from --timeout --no-mirror --help' -- "$cur")
 }
 
 complete -F _microduck_asr_model microduck-asr-model

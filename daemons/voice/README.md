@@ -3,17 +3,17 @@
 运行在 Zero 3W 上的语音守护进程 `fridayd`（配客户端 `fridayctl`），负责两件事：
 
 1. **本地低功耗语音唤醒**：常驻监听麦克风，没叫醒不联网不花钱。
-2. **唤醒后语音识别**：默认连豆包云端 ASR 2.0（唤醒前的音频会做预卷补发，连着说完一整句也不丢开头字），也支持下载本地离线识别模型切换或做 A/B 对比。
+2. **唤醒后语音识别**：默认内置轻量中英双语离线流式识别模型（`cpu-zipformer-small`），开机断网即可使用；也可配置豆包/阿里云等云端流式 ASR，或按需下载其他本地离线识别模型切换与做 A/B 对比。
 
 ## 配置与启动
 
-装完软件后 `microduck-voice.service` 默认开机自启，默认配置在 `/etc/microduck/voice.conf`（默认用 `sherpa-en-int8` 英文唤醒 + 豆包 2.0 识别）。
+装完软件后 `microduck-voice.service` 默认开机自启，默认配置在 `/etc/microduck/voice.conf`（默认用 `sherpa-zhen-c16-int8` 中英双语唤醒 + `cpu-zipformer-small` 本地离线识别）。
 
 - **配置豆包云端密钥**：参考 `/etc/microduck/secrets.env.example` 创建 `/etc/microduck/secrets.env`（属主 `root:root`，权限 `0600`），写入 `DOUBAO_API_KEY=...`，改完重启服务：
   ```sh
   sudo systemctl restart microduck-voice
   ```
-- **安装离线识别模型（可选）**：运行 `microduck-asr-model` 查看可选列表，按需执行 `sudo microduck-asr-model <模型名>`，之后可以在网页调试台的“语音”页直接切换。
+- **安装更多离线识别模型（可选）**：运行 `microduck-asr-model` 查看可选列表，按需执行 `sudo microduck-asr-model <模型名>`（默认优先从国内 `hf-mirror.com` 单文件直拉，支持 `--mirror`、`--url`、`--from` 及 `/etc/microduck/asr-mirrors.conf` 覆盖镜像），之后可以在网页调试台的“语音”页直接切换。
 
 ## 常用命令（`fridayctl`）
 

@@ -94,7 +94,7 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: src/out/locked-downloads
-          key: speech-inputs-${{ hashFiles('src/packaging/speech-runtime/runtime.lock', 'src/packaging/voice-models/manifest.json') }}
+          key: speech-inputs-${{ hashFiles('src/packaging/speech-runtime/runtime.lock', 'src/packaging/voice-models/manifest.json', 'src/packaging/voice-models/asr-models.json', 'src/packaging/asr-default/build-deb.sh') }}
 
       - name: Build locked speech packages and install build dependencies
         run: |
@@ -103,6 +103,7 @@ jobs:
           mkdir -p out/debs
           packaging/speech-runtime/build-deb.sh out/debs
           packaging/voice-models/build-deb.sh out/debs
+          packaging/asr-default/build-deb.sh out/debs
           apt-get install -y --no-install-recommends ./out/debs/microduck-speech-runtime_*.deb ./out/debs/microduck-speech-runtime-dev_*.deb
           apt-get build-dep -y --no-install-recommends .
 
