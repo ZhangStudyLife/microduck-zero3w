@@ -20,5 +20,8 @@ test -n "$version"
     awk -v v="$version" '/^Package: / {name=$2} /^Version: / && $2==v {print name "=" v}' > "$tmp/project"
 test -s "$tmp/project"
 mapfile -t packages < "$tmp/project"
-(cd "$out" && apt-get "${opts[@]}" download "${packages[@]}" \
-    microduck-speech-runtime microduck-speech-runtime-dev microduck-voice-models)
+vendor=(microduck-speech-runtime microduck-speech-runtime-dev microduck-voice-models)
+if "${cache[@]}" show microduck-asr-default >/dev/null 2>&1; then
+    vendor+=(microduck-asr-default)
+fi
+(cd "$out" && apt-get "${opts[@]}" download "${packages[@]}" "${vendor[@]}")

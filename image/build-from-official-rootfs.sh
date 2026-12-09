@@ -43,7 +43,7 @@ echo 'deb [trusted=yes] file:/mnt/microduck-debs ./' > root/etc/apt/sources.list
 systemd-nspawn -q --register=no -D root --bind-ro="$work/repo:/mnt/microduck-debs" \
     --console=pipe --setenv=DEBIAN_FRONTEND=noninteractive /bin/sh -se <<'INSTALL'
 apt-get update --error-on=any
-apt-get install -y --no-install-recommends microduck-zero3w-full
+apt-get install -y --no-install-recommends microduck-zero3w-full microduck-asr-default
 apt-get clean
 INSTALL
 rm root/etc/apt/sources.list.d/microduck-build.list

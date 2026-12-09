@@ -24,9 +24,9 @@ sudo sh -c 'install -d -m 0755 /etc/apt/keyrings && curl -fsSL https://zhangstud
   sudo gamepadctl pair
   ```
 - **配置豆包云端语音（可选）**：参考 `/etc/microduck/secrets.env.example` 创建 `/etc/microduck/secrets.env`（属主 `root:root`，权限 `0600`），填上 `DOUBAO_API_KEY` 后重启语音服务即可。
-- **装离线语音识别模型（可选）**：默认只带唤醒和 VAD 模型。运行 `microduck-asr-model` 可以看可选列表，按需下载，例如：
+- **装更多离线语音识别模型（可选）**：默认已随 `microduck-voice-models` / `microduck-asr-default` 内置中英双语唤醒（`sherpa-zhen-c16-int8`）、Silero VAD 和轻量中英流式识别模型（`cpu-zipformer-small`）。运行 `microduck-asr-model` 可以查看全部可选模型列表，按需下载（默认优先走 `hf-mirror.com` 国内单文件镜像，支持 `--mirror` / `--url` / `--from` 及 `/etc/microduck/asr-mirrors.conf` 自定义源），例如：
   ```sh
-  sudo microduck-asr-model cpu-zipformer-small
+  sudo microduck-asr-model vad-paraformer
   ```
 - **启用舵机控制（需要时再开）**：为避免一开机就接管电机总线，舵机服务默认是关着的。准备好再手动启动：
   ```sh
