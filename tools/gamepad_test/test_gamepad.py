@@ -63,7 +63,7 @@ class GamepadSocketTest(unittest.TestCase):
         self.assertEqual(sequences, sorted(sequences))
         self.assertGreater(times[-1], times[0])
         self.assertLess(times[-1] - times[0], 300_000_000)
-        for frame, published_at in zip(frames, times):
+        for frame, published_at in zip(frames, times):  # noqa: B905  # One timestamp is derived from each frame above.
             self.assertTrue(0 <= int(frame["input_time_ns"]) <= published_at)
             if frame["online"] == "0":
                 self.assertEqual(frame["input_time_ns"], "0")

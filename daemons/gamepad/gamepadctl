@@ -115,7 +115,7 @@ def display(state, last='-'):
         '      ' + key('LB') + '                              ' + key('RB'),
         '      左摇杆                                右摇杆',
     ]
-    lines += ['      ' + a + '                         ' + b for a, b in zip(left, right)]
+    lines += ['      ' + a + '                         ' + b for a, b in zip(left, right)]  # noqa: B905  # Keep the shared rows of both stick diagrams.
     lines += [
         '   ' + axes('lx', 'ly') + '                ' + axes('rx', 'ry'),
         '      ' + key('L3') + '                              ' + key('R3'),

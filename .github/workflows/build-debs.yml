@@ -45,6 +45,21 @@ jobs:
           } | sort -zu | xargs -0 -r shellcheck -x
           git ls-files -z '*.py' daemons/cam/camctl daemons/gamepad/gamepadctl daemons/control/robotctl | xargs -0 -r python3 -m py_compile
 
+      - name: Check Python with Ruff
+        run: |
+          python3 -m venv "$RUNNER_TEMP/microduck-lint"
+          "$RUNNER_TEMP/microduck-lint/bin/python" -m pip install --only-binary=:all: --require-hashes -r /dev/stdin <<'RUFF'
+          ruff==0.17.6 --hash=sha256:aa3b08254a732acba246891089a152c47c5733dc36b8ecb76ce8602f8326e5e4
+          RUFF
+          git ls-files -z '*.py' daemons/cam/camctl daemons/gamepad/gamepadctl daemons/control/robotctl |
+            xargs -0 -r "$RUNNER_TEMP/microduck-lint/bin/ruff" check --config ruff.toml
+
+      - name: Check architecture and frontend contracts
+        run: python3 tools/ci/arch-check.py --strict
+
+      - name: Test verification guardrails
+        run: python3 -m unittest discover -s tests -p "test_*.py" -v
+
   packages:
     if: inputs.promote_tag == '' && (github.event_name != 'push' || github.ref_type != 'tag' || contains(github.ref_name, '-rc.'))
     runs-on: ubuntu-24.04-arm
