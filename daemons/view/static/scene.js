@@ -7,6 +7,7 @@ const scenes = (() => {
   const valid = (values, count) => Array.isArray(values) && values.length === count && values.every(Number.isFinite);
   const clamp = (v, lo, hi) => v < lo ? lo : v > hi ? hi : v;
   const lerp = (a, b, t) => a + (b - a) * t;
+  const isDark = () => document.documentElement.dataset.theme === "dark";
 
   function mixHex(a, b, t) {
     if (t <= 0) return a;
@@ -29,7 +30,144 @@ const scenes = (() => {
   );
 
   // Offscreen static chassis cache so per-frame draw has zero shadowBlur overhead
-  const padCache = { canvas: null, w: 0, h: 0, dpr: 0, ox: 0, oy: 0, scale: 1 };
+  const padCache = { canvas: null, w: 0, h: 0, dpr: 0, ox: 0, oy: 0, scale: 1, theme: "" };
+
+  const PALETTES = {
+    light: {
+      accent: "#0071e3",
+      accentRgb: "0, 113, 227",
+      accentRim: "#5aa9ff",
+      accentInk: "#ffffff",
+      triggerShell: "#e7eaf1",
+      triggerBorder: "rgba(15, 23, 42, 0.10)",
+      bodyStops: ["#ffffff", "#f3f5f9", "#e4e8f0"],
+      bodyShadow: "rgba(15, 23, 42, 0.16)",
+      rimStops: ["rgba(255, 255, 255, 0.98)", "rgba(15, 23, 42, 0.08)", "rgba(15, 23, 42, 0.15)"],
+      gripStroke: "rgba(15, 23, 42, 0.045)",
+      centerWell: "#e9ecf3",
+      centerBorder: "rgba(15, 23, 42, 0.08)",
+      stickWellOuter: "#dde1eb",
+      stickWellOuterBorder: "rgba(15, 23, 42, 0.11)",
+      stickWellInner: "#ebeef5",
+      stickWellInnerBorder: "rgba(15, 23, 42, 0.08)",
+      crosshair: "rgba(15, 23, 42, 0.09)",
+      dpadWell: "#e0e4ee",
+      dpadWellBorder: "rgba(15, 23, 42, 0.10)",
+      dpadDish: "#ebeef5",
+      faceRecess: "#dce0ea",
+      bumperIdle: "#f4f6fa",
+      bumperBorder: "rgba(15, 23, 42, 0.12)",
+      miniIdle: "#f4f6fa",
+      miniBorder: "rgba(15, 23, 42, 0.11)",
+      logoOuter: "#f4f6fa",
+      logoInnerIdle: "#e5e9f2",
+      logoTextIdle: "#6e6e73",
+      logoTextOnline: "#0071e3",
+      stickShadow: "rgba(15, 23, 42, 0.20)",
+      stickCapIdle: "#ffffff",
+      stickCapRimIdle: "#c5cbd8",
+      stickDishIdle: "#eef1f7",
+      stickDishActive: "#005ec4",
+      stickDishBorder: "rgba(15, 23, 42, 0.08)",
+      dpadCross: "#f7f8fc",
+      dpadCrossBorder: "rgba(15, 23, 42, 0.12)",
+      dpadCenter: "#e8ecf4",
+      labelIdle: "#6e6e73",
+      labelDpadIdle: "#7c8391",
+      faceIdle: "#ffffff",
+      facePressedInk: "#ffffff",
+      faceColors: [
+        [546, 124, "Y", "#e59200"],
+        [511, 159, "X", "#0071e3"],
+        [581, 159, "B", "#e03127"],
+        [546, 194, "A", "#249c45"]
+      ],
+      gridMajor: "rgba(15, 23, 42, 0.16)",
+      gridMinor: "rgba(15, 23, 42, 0.065)",
+      gridX: "rgba(255, 59, 48, 0.34)",
+      gridY: "rgba(52, 199, 89, 0.34)",
+      pcbRgb: [28, 108, 98],
+      pcbOutline: "rgba(12, 60, 54, 0.35)",
+      mcuRgb: [46, 52, 64],
+      mcuOutline: "rgba(255, 255, 255, 0.26)",
+      pinRgb: [212, 168, 84],
+      pinOutline: "rgba(130, 96, 36, 0.35)",
+      axisColors: [
+        ["X", [2.35, 0, 0], "#ff3b30"],
+        ["Y", [0, 2.35, 0], "#28a745"],
+        ["Z", [0, 0, 2.1], "#0071e3"]
+      ]
+    },
+    dark: {
+      accent: "#0a84ff",
+      accentRgb: "10, 132, 255",
+      accentRim: "#70b7ff",
+      accentInk: "#ffffff",
+      triggerShell: "#13161d",
+      triggerBorder: "rgba(255, 255, 255, 0.10)",
+      bodyStops: ["#282d38", "#1b1f27", "#12151b"],
+      bodyShadow: "rgba(0, 0, 0, 0.68)",
+      rimStops: ["rgba(255, 255, 255, 0.24)", "rgba(255, 255, 255, 0.08)", "rgba(255, 255, 255, 0.03)"],
+      gripStroke: "rgba(255, 255, 255, 0.035)",
+      centerWell: "#13161d",
+      centerBorder: "rgba(255, 255, 255, 0.07)",
+      stickWellOuter: "#0f1218",
+      stickWellOuterBorder: "rgba(255, 255, 255, 0.12)",
+      stickWellInner: "#161a23",
+      stickWellInnerBorder: "rgba(0, 0, 0, 0.45)",
+      crosshair: "rgba(255, 255, 255, 0.06)",
+      dpadWell: "#11141b",
+      dpadWellBorder: "rgba(255, 255, 255, 0.09)",
+      dpadDish: "#161a22",
+      faceRecess: "#0d1015",
+      bumperIdle: "#1b2029",
+      bumperBorder: "rgba(255, 255, 255, 0.12)",
+      miniIdle: "#1d222c",
+      miniBorder: "rgba(255, 255, 255, 0.11)",
+      logoOuter: "#11141a",
+      logoInnerIdle: "#1e232e",
+      logoTextIdle: "#6e7685",
+      logoTextOnline: "#7ec2ff",
+      stickShadow: "rgba(0, 0, 0, 0.54)",
+      stickCapIdle: "#2b313e",
+      stickCapRimIdle: "#505a6d",
+      stickDishIdle: "#1e232d",
+      stickDishActive: "#0069d9",
+      stickDishBorder: "rgba(255, 255, 255, 0.08)",
+      dpadCross: "#1f2430",
+      dpadCrossBorder: "rgba(255, 255, 255, 0.10)",
+      dpadCenter: "#181c25",
+      labelIdle: "#949cac",
+      labelDpadIdle: "#7d8698",
+      faceIdle: "#181d26",
+      facePressedInk: "#090b0f",
+      faceColors: [
+        [546, 124, "Y", "#ffd60a"],
+        [511, 159, "X", "#389bff"],
+        [581, 159, "B", "#ff5e57"],
+        [546, 194, "A", "#30d158"]
+      ],
+      gridMajor: "rgba(255, 255, 255, 0.12)",
+      gridMinor: "rgba(255, 255, 255, 0.048)",
+      gridX: "rgba(255, 105, 97, 0.30)",
+      gridY: "rgba(48, 209, 88, 0.30)",
+      pcbRgb: [36, 92, 88],
+      pcbOutline: "rgba(130, 220, 205, 0.30)",
+      mcuRgb: [32, 38, 48],
+      mcuOutline: "rgba(255, 255, 255, 0.16)",
+      pinRgb: [204, 168, 102],
+      pinOutline: "rgba(250, 224, 165, 0.38)",
+      axisColors: [
+        ["X", [2.35, 0, 0], "#ff6961"],
+        ["Y", [0, 2.35, 0], "#30d158"],
+        ["Z", [0, 0, 2.1], "#5ac8fa"]
+      ]
+    }
+  };
+
+  function getPalette() {
+    return isDark() ? PALETTES.dark : PALETTES.light;
+  }
 
   function prepareCanvas(canvas, dims) {
     const width = dims ? dims.w : canvas.clientWidth;
@@ -51,6 +189,13 @@ const scenes = (() => {
     ctx.beginPath();
     ctx.arc(x, y, r, 0, TAU);
     if (fill) { ctx.fillStyle = fill; ctx.fill(); }
+    if (stroke) { ctx.strokeStyle = stroke; ctx.stroke(); ctx.lineWidth = lineWidth; }
+  }
+
+  function circleEx(ctx, x, y, r, fill, stroke, lineWidth = 1) {
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, TAU);
+    if (fill) { ctx.fillStyle = fill; ctx.fill(); }
     if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lineWidth; ctx.stroke(); }
   }
 
@@ -63,13 +208,14 @@ const scenes = (() => {
 
   function label(ctx, text, x, y, color, size = 14, weight = 600) {
     ctx.fillStyle = color;
-    ctx.font = `${weight} ${size}px "Inter", "JetBrains Mono", -apple-system, sans-serif`;
+    ctx.font = `${weight} ${size}px -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Mono", sans-serif`;
     ctx.textBaseline = "middle";
     ctx.textAlign = "center";
     ctx.fillText(text, x, y);
   }
 
-  function buildPadCache(width, height, dpr) {
+  function buildPadCache(width, height, dpr, themeName) {
+    const pal = PALETTES[themeName] || PALETTES.light;
     const off = padCache.canvas || document.createElement("canvas");
     off.width = Math.round(width * dpr);
     off.height = Math.round(height * dpr);
@@ -86,28 +232,28 @@ const scenes = (() => {
     ctx.scale(scale, scale);
 
     // Trigger track housings (static shell)
-    rounded(ctx, 112, 12, 116, 28, 9, "#111419", "rgba(255,255,255,0.1)", 1.1);
-    rounded(ctx, 472, 12, 116, 28, 9, "#111419", "rgba(255,255,255,0.1)", 1.1);
+    rounded(ctx, 112, 12, 116, 28, 10, pal.triggerShell, pal.triggerBorder, 1.1);
+    rounded(ctx, 472, 12, 116, 28, 10, pal.triggerShell, pal.triggerBorder, 1.1);
 
-    // Controller body with soft ambient shadow (computed ONCE on offscreen cache!)
+    // Controller body with soft ambient studio shadow (computed once on offscreen cache)
     const bodyGrad = ctx.createLinearGradient(0, 74, 0, 364);
-    bodyGrad.addColorStop(0, "#242933");
-    bodyGrad.addColorStop(0.42, "#191d24");
-    bodyGrad.addColorStop(1, "#12151a");
+    bodyGrad.addColorStop(0, pal.bodyStops[0]);
+    bodyGrad.addColorStop(0.45, pal.bodyStops[1]);
+    bodyGrad.addColorStop(1, pal.bodyStops[2]);
 
     ctx.save();
-    ctx.shadowColor = "rgba(0, 0, 0, 0.72)";
-    ctx.shadowBlur = 32;
-    ctx.shadowOffsetY = 14;
+    ctx.shadowColor = pal.bodyShadow;
+    ctx.shadowBlur = 30;
+    ctx.shadowOffsetY = 12;
     ctx.fillStyle = bodyGrad;
     ctx.fill(BODY_PATH);
     ctx.restore();
 
-    // Subtle metallic rim stroke
+    // Specular metallic rim stroke
     const rimGrad = ctx.createLinearGradient(0, 76, 0, 360);
-    rimGrad.addColorStop(0, "rgba(255,255,255,0.22)");
-    rimGrad.addColorStop(0.4, "rgba(255,255,255,0.08)");
-    rimGrad.addColorStop(1, "rgba(255,255,255,0.03)");
+    rimGrad.addColorStop(0, pal.rimStops[0]);
+    rimGrad.addColorStop(0.45, pal.rimStops[1]);
+    rimGrad.addColorStop(1, pal.rimStops[2]);
     ctx.strokeStyle = rimGrad;
     ctx.lineWidth = 1.6;
     ctx.stroke(BODY_PATH);
@@ -122,35 +268,35 @@ const scenes = (() => {
       ctx.moveTo(662, 240 + i * 8);
       ctx.lineTo(562, 304 + i * 7);
     }
-    ctx.strokeStyle = "rgba(255,255,255,0.032)";
+    ctx.strokeStyle = pal.gripStroke;
     ctx.lineWidth = 1.6;
     ctx.stroke();
     ctx.restore();
 
     // Recessed center panel
-    rounded(ctx, 294, 122, 112, 92, 18, "#13161c", "rgba(255,255,255,0.06)", 1.1);
+    rounded(ctx, 294, 122, 112, 92, 18, pal.centerWell, pal.centerBorder, 1.1);
 
     // Stick wells (L & R)
     for (const [sx, sy] of [[163, 150], [438, 222]]) {
-      circle(ctx, sx, sy, 52, "#0f1217", "rgba(255,255,255,0.11)", 1.5);
-      circle(ctx, sx, sy, 43, "#151921", "rgba(0,0,0,0.45)", 1.4);
+      circleEx(ctx, sx, sy, 52, pal.stickWellOuter, pal.stickWellOuterBorder, 1.4);
+      circleEx(ctx, sx, sy, 43, pal.stickWellInner, pal.stickWellInnerBorder, 1.2);
       ctx.beginPath();
       ctx.moveTo(sx - 34, sy);
       ctx.lineTo(sx + 34, sy);
       ctx.moveTo(sx, sy - 34);
       ctx.lineTo(sx, sy + 34);
-      ctx.strokeStyle = "rgba(255,255,255,0.055)";
+      ctx.strokeStyle = pal.crosshair;
       ctx.lineWidth = 1;
       ctx.stroke();
     }
 
     // D-pad recessed circular dish
-    circle(ctx, 242, 226, 46, "#11141a", "rgba(255,255,255,0.085)", 1.4);
-    circle(ctx, 242, 226, 36, "#151920", null);
+    circleEx(ctx, 242, 226, 46, pal.dpadWell, pal.dpadWellBorder, 1.4);
+    circleEx(ctx, 242, 226, 36, pal.dpadDish, null);
 
     // Face button subtle recessed wells
     for (const [bx, by] of [[546, 124], [511, 159], [581, 159], [546, 194]]) {
-      circle(ctx, bx, by + 2, 19.5, "#0d1015");
+      circleEx(ctx, bx, by + 2, 19.5, pal.faceRecess);
     }
 
     ctx.restore();
@@ -162,15 +308,18 @@ const scenes = (() => {
     padCache.ox = ox;
     padCache.oy = oy;
     padCache.scale = scale;
+    padCache.theme = themeName;
   }
 
   function gamepad(canvas, state, glow, dims) {
     const target = prepareCanvas(canvas, dims);
     if (!target) return;
     const { ctx, width, height, dpr } = target;
+    const themeName = isDark() ? "dark" : "light";
+    const pal = PALETTES[themeName];
 
-    if (!padCache.canvas || padCache.w !== width || padCache.h !== height || padCache.dpr !== dpr) {
-      buildPadCache(width, height, dpr);
+    if (!padCache.canvas || padCache.w !== width || padCache.h !== height || padCache.dpr !== dpr || padCache.theme !== themeName) {
+      buildPadCache(width, height, dpr, themeName);
     }
 
     ctx.clearRect(0, 0, width, height);
@@ -186,40 +335,40 @@ const scenes = (() => {
     function drawTrigger(x, name, value) {
       const v = clamp(value || 0, 0, 1);
       if (v > 0.004) {
-        const fw = Math.max(6, 108 * v);
-        rounded(ctx, x + 4, 16, fw, 20, 6, `rgba(59, 227, 174, ${(0.28 + 0.62 * v).toFixed(3)})`);
+        const fw = Math.max(8, 108 * v);
+        rounded(ctx, x + 4, 16, fw, 20, 7, `rgba(${pal.accentRgb}, ${(0.28 + 0.68 * v).toFixed(3)})`);
       }
-      label(ctx, name, x + 58, 26.5, v > 0.62 ? "#071913" : mixHex("#8b93a1", "#f0fff9", Math.min(1, v * 1.6)), 12.5, 650);
+      label(ctx, name, x + 58, 26.5, v > 0.52 ? pal.accentInk : pal.labelIdle, 12.5, 650);
     }
     drawTrigger(112, "LT", state.lt);
     drawTrigger(472, "RT", state.rt);
 
     // Bumpers (LB / RB)
     function drawBumper(x, name, t) {
-      const fill = mixHex("#181c23", "#3be3ae", t);
-      const stroke = t > 0.02 ? `rgba(94, 240, 193, ${(0.25 + 0.65 * t).toFixed(3)})` : "rgba(255,255,255,0.12)";
-      rounded(ctx, x, 48, 136, 28, 9, fill, stroke, 1.25);
-      label(ctx, name, x + 68, 62.5, t > 0.45 ? "#071913" : mixHex("#8b93a1", "#e9fff7", t), 12.5, 650);
+      const fill = mixHex(pal.bumperIdle, pal.accent, t);
+      const stroke = t > 0.02 ? `rgba(${pal.accentRgb}, ${(0.35 + 0.6 * t).toFixed(3)})` : pal.bumperBorder;
+      rounded(ctx, x, 48, 136, 28, 10, fill, stroke, 1.25);
+      label(ctx, name, x + 68, 62.5, t > 0.45 ? pal.accentInk : pal.labelIdle, 12.5, 650);
     }
     drawBumper(99, "LB", g("LB"));
     drawBumper(465, "RB", g("RB"));
 
     // Center buttons (VIEW / MENU / LOGO)
     function drawMiniBtn(x, y, glyph, t) {
-      rounded(ctx, x, y, 34, 21, 7, mixHex("#1c2028", "#3be3ae", t),
-        t > 0.02 ? "rgba(94, 240, 193, 0.7)" : "rgba(255,255,255,0.1)", 1.1);
-      label(ctx, glyph, x + 17, y + 11, t > 0.45 ? "#071913" : "#8b93a1", 12, 600);
+      rounded(ctx, x, y, 34, 21, 7, mixHex(pal.miniIdle, pal.accent, t),
+        t > 0.02 ? `rgba(${pal.accentRgb}, 0.72)` : pal.miniBorder, 1.1);
+      label(ctx, glyph, x + 17, y + 11, t > 0.45 ? pal.accentInk : pal.labelIdle, 12, 600);
     }
     drawMiniBtn(309, 136, "▣", g("VIEW"));
     drawMiniBtn(357, 136, "≡", g("MENU"));
 
     const logoG = g("LOGO");
     if (state.online) {
-      circle(ctx, 350, 188, 22, "rgba(59, 227, 174, 0.08)");
+      circleEx(ctx, 350, 188, 22, `rgba(${pal.accentRgb}, 0.12)`);
     }
-    circle(ctx, 350, 188, 18.5, "#11141a", state.online ? "rgba(59, 227, 174, 0.72)" : "rgba(255,255,255,0.14)", 1.6);
-    circle(ctx, 350, 188, 12.5, mixHex("#1d222b", "#3be3ae", logoG));
-    label(ctx, "M", 350, 189, logoG > 0.45 ? "#071913" : (state.online ? "#d9f7ed" : "#6c7482"), 12, 700);
+    circleEx(ctx, 350, 188, 18.5, pal.logoOuter, state.online ? `rgba(${pal.accentRgb}, 0.78)` : pal.miniBorder, 1.6);
+    circleEx(ctx, 350, 188, 12.5, mixHex(pal.logoInnerIdle, pal.accent, logoG));
+    label(ctx, "M", 350, 189, logoG > 0.45 ? pal.accentInk : (state.online ? pal.logoTextOnline : pal.logoTextIdle), 12, 700);
 
     // Analog sticks with deflection trail & smooth 3D cap
     function drawStick(x, y, dx, dy, t, name) {
@@ -230,41 +379,36 @@ const scenes = (() => {
       const sy = y + cy * 21;
 
       if (mag > 0.025) {
-        // Subtle live deflection line from center to stick
         ctx.beginPath();
         ctx.moveTo(x, y);
         ctx.lineTo(sx, sy);
-        ctx.strokeStyle = `rgba(59, 227, 174, ${(0.18 + 0.45 * mag).toFixed(3)})`;
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = `rgba(${pal.accentRgb}, ${(0.22 + 0.55 * mag).toFixed(3)})`;
+        ctx.lineWidth = 2.2;
         ctx.lineCap = "round";
         ctx.stroke();
 
-        // Outer ring illumination proportional to deflection
-        circle(ctx, x, y, 52, null, `rgba(59, 227, 174, ${(0.12 + 0.35 * mag).toFixed(3)})`, 1.6);
+        circleEx(ctx, x, y, 52, null, `rgba(${pal.accentRgb}, ${(0.16 + 0.42 * mag).toFixed(3)})`, 1.7);
       }
 
-      // Cap drop shadow (fast circle, zero shadowBlur)
-      circle(ctx, sx, sy + 3.5, 26.5, "rgba(0, 0, 0, 0.52)");
+      circleEx(ctx, sx, sy + 3.5, 26.2, pal.stickShadow);
 
-      // Outer cap
-      const capFill = mixHex("#282e39", "#3be3ae", t);
-      const capRim = t > 0.02 ? "#9ef9dc" : (mag > 0.05 ? mixHex("#4f5869", "#3be3ae", mag * 0.65) : "#4a5363");
-      circle(ctx, sx, sy, 25.5, capFill, capRim, 1.5);
+      const capFill = mixHex(pal.stickCapIdle, pal.accent, t);
+      const capRim = t > 0.02 ? pal.accentRim : (mag > 0.05 ? mixHex(pal.stickCapRimIdle, pal.accent, mag * 0.72) : pal.stickCapRimIdle);
+      circleEx(ctx, sx, sy, 25.5, capFill, capRim, 1.5);
 
-      // Concave inner dish
-      circle(ctx, sx, sy, 18.5, mixHex("#1d222b", "#2ac998", t),
-        t > 0.02 ? "rgba(7, 25, 19, 0.25)" : "rgba(255, 255, 255, 0.07)", 1.1);
+      circleEx(ctx, sx, sy, 18.5, mixHex(pal.stickDishIdle, pal.stickDishActive, t),
+        t > 0.02 ? "rgba(255, 255, 255, 0.22)" : pal.stickDishBorder, 1.1);
 
-      label(ctx, name, sx, sy + 0.5, t > 0.45 ? "#071913" : "#9aa3b2", 11.5, 650);
+      label(ctx, name, sx, sy + 0.5, t > 0.45 ? pal.accentInk : pal.labelIdle, 11.5, 650);
     }
     drawStick(163, 150, state.lx, state.ly, g("L3"), "L3");
     drawStick(438, 222, state.rx, state.ry, g("R3"), "R3");
 
     // Sculpted D-Pad
     const dcx = 242, dcy = 226;
-    rounded(ctx, dcx - 11, dcy - 33, 22, 66, 6, "#1c212a", "rgba(255,255,255,0.09)", 1.1);
-    rounded(ctx, dcx - 33, dcy - 11, 66, 22, 6, "#1c212a", "rgba(255,255,255,0.09)", 1.1);
-    circle(ctx, dcx, dcy, 9, "#171b22");
+    rounded(ctx, dcx - 11, dcy - 33, 22, 66, 6, pal.dpadCross, pal.dpadCrossBorder, 1.1);
+    rounded(ctx, dcx - 33, dcy - 11, 66, 22, 6, pal.dpadCross, pal.dpadCrossBorder, 1.1);
+    circleEx(ctx, dcx, dcy, 9, pal.dpadCenter);
 
     for (const [ox, oy, glyph, name] of [
       [0, -21, "▲", "UP"], [-21, 0, "◀", "LEFT"], [21, 0, "▶", "RIGHT"], [0, 21, "▼", "DOWN"]
@@ -272,27 +416,22 @@ const scenes = (() => {
       const t = g(name);
       if (t > 0.01) {
         rounded(ctx, dcx + ox - 10, dcy + oy - 10, 20, 20, 5,
-          `rgba(59, 227, 174, ${(0.88 * t).toFixed(3)})`);
+          `rgba(${pal.accentRgb}, ${(0.92 * t).toFixed(3)})`);
       }
-      label(ctx, glyph, dcx + ox, dcy + oy + 0.5, t > 0.45 ? "#071913" : "#767f8f", 10, 700);
+      label(ctx, glyph, dcx + ox, dcy + oy + 0.5, t > 0.45 ? pal.accentInk : pal.labelDpadIdle, 10, 700);
     }
 
-    // Face buttons (A, B, X, Y) with crisp jewel glow
-    for (const [bx, by, name, tint] of [
-      [546, 124, "Y", "#f6c15c"],
-      [511, 159, "X", "#68b0ff"],
-      [581, 159, "B", "#f47c7c"],
-      [546, 194, "A", "#3be3ae"]
-    ]) {
+    // Face buttons (A, B, X, Y) with crisp jewel styling
+    for (const [bx, by, name, tint] of pal.faceColors) {
       const t = g(name);
       if (t > 0.01) {
         ctx.save();
         ctx.globalAlpha = 0.24 * t;
-        circle(ctx, bx, by, 24.5, tint);
+        circleEx(ctx, bx, by, 24.5, tint);
         ctx.restore();
       }
-      circle(ctx, bx, by, 17, mixHex("#181c23", tint, t), tint, 1.3 + t * 0.9);
-      label(ctx, name, bx, by + 0.8, t > 0.45 ? "#0b0f13" : tint, 16, 700);
+      circleEx(ctx, bx, by, 17, mixHex(pal.faceIdle, tint, t), tint, 1.35 + t * 0.9);
+      label(ctx, name, bx, by + 0.8, t > 0.45 ? pal.facePressedInk : tint, 15.5, 700);
     }
 
     ctx.restore();
@@ -312,7 +451,6 @@ const scenes = (() => {
     const [cr, sr] = [Math.cos(hr), Math.sin(hr)];
     const [cp, sp] = [Math.cos(hp), Math.sin(hp)];
     const [cy, sy] = [Math.cos(hy), Math.sin(hy)];
-    // ZYX intrinsic Euler to unit quaternion [w, x, y, z]
     return [
       cy * cp * cr + sy * sp * sr,
       cy * cp * sr - sy * sp * cr,
@@ -365,14 +503,15 @@ const scenes = (() => {
   const CAM_DEPTH = [-0.497, -0.709, 0.5];
 
   function shadeColor(rgb, nDotL) {
-    const k = 0.58 + 0.46 * clamp(nDotL * 0.5 + 0.5, 0, 1);
-    return `rgb(${Math.round(rgb[0] * k)},${Math.round(rgb[1] * k)},${Math.round(rgb[2] * k)})`;
+    const k = 0.62 + 0.46 * clamp(nDotL * 0.5 + 0.5, 0, 1);
+    return `rgb(${Math.min(255, Math.round(rgb[0] * k))},${Math.min(255, Math.round(rgb[1] * k))},${Math.min(255, Math.round(rgb[2] * k))})`;
   }
 
   function imu(canvas, quat, dims) {
     const target = prepareCanvas(canvas, dims);
     if (!target) return;
     const { ctx, width, height } = target;
+    const pal = getPalette();
     ctx.clearRect(0, 0, width, height);
 
     const cx = width / 2;
@@ -391,14 +530,14 @@ const scenes = (() => {
       ctx.stroke();
     }
 
-    // Minimalist reference floor grid
+    // Minimalist reference studio floor grid
     for (let i = -3; i <= 3; i++) {
-      const col = i === 0 ? "rgba(255,255,255,0.1)" : "rgba(255,255,255,0.045)";
+      const col = i === 0 ? pal.gridMajor : pal.gridMinor;
       line([i, -3, -1.15], [i, 3, -1.15], col, 1);
       line([-3, i, -1.15], [3, i, -1.15], col, 1);
     }
-    line([0, 0, -1.15], [3.15, 0, -1.15], "rgba(245,138,120,0.28)", 1.4);
-    line([0, 0, -1.15], [0, 3.15, -1.15], "rgba(92,224,168,0.28)", 1.4);
+    line([0, 0, -1.15], [3.15, 0, -1.15], pal.gridX, 1.5);
+    line([0, 0, -1.15], [0, 3.15, -1.15], pal.gridY, 1.5);
 
     const basis = quatToMatrix(quat) || [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
     const transform = p => [dot(basis[0], p), dot(basis[1], p), dot(basis[2], p)];
@@ -426,17 +565,17 @@ const scenes = (() => {
       poly([[x2, y1, z1], [x2, y2, z1], [x2, y2, z2], [x2, y1, z2]], [1, 0, 0], rgb, outline);
     }
 
-    // Matte dark PCB + MCU package + 4 gold header pads
-    box(-1.5, 1.5, -1.05, 1.05, -0.2, 0.1, [36, 74, 72], "rgba(130, 210, 195, 0.28)");
-    box(-0.42, 0.48, -0.4, 0.4, 0.105, 0.25, [30, 36, 44], "rgba(255, 255, 255, 0.14)");
+    // Precision PCB + MCU package + 4 gold header pads
+    box(-1.5, 1.5, -1.05, 1.05, -0.2, 0.1, pal.pcbRgb, pal.pcbOutline);
+    box(-0.42, 0.48, -0.4, 0.4, 0.105, 0.25, pal.mcuRgb, pal.mcuOutline);
     for (let i = 0; i < 4; i++) {
       const x = -0.98 + i * 0.58;
-      box(x, x + 0.2, -0.88, -0.62, 0.105, 0.14, [196, 162, 102], "rgba(245, 218, 160, 0.35)");
+      box(x, x + 0.2, -0.88, -0.62, 0.105, 0.14, pal.pinRgb, pal.pinOutline);
     }
 
     faces.sort((a, b) => a.distance - b.distance);
     ctx.save();
-    if (!quat) ctx.globalAlpha = 0.34;
+    if (!quat) ctx.globalAlpha = 0.38;
 
     for (const face of faces) {
       const verts = face.world.map(project);
@@ -451,17 +590,13 @@ const scenes = (() => {
       ctx.stroke();
     }
 
-    for (const [name, vec, color] of [
-      ["X", [2.35, 0, 0], "#f58a78"],
-      ["Y", [0, 2.35, 0], "#5ce0a8"],
-      ["Z", [0, 0, 2.1], "#78b4ff"]
-    ]) {
+    for (const [name, vec, color] of pal.axisColors) {
       const start = transform([0, 0, 0.26]);
       const end = transform([vec[0], vec[1], vec[2] + 0.26]);
-      line(start, end, color, 1.9);
+      line(start, end, color, 2.0);
       const [x, y] = project(end);
-      circle(ctx, x, y, 3, color);
-      label(ctx, name, x + 9, y - 9, color, 12.5, 650);
+      circleEx(ctx, x, y, 3.2, color);
+      label(ctx, name, x + 10, y - 9, color, 12.5, 700);
     }
 
     ctx.restore();
