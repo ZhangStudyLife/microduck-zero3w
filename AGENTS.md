@@ -26,6 +26,8 @@
 - Windows 本地快速验证 `powershell -ExecutionPolicy Bypass -File tools/dev/verify.ps1`。
 - Linux / WSL 快速验证 `bash tools/dev/verify.sh`，默认启用严格模式。
 - 快速验证需要 Python 3.11+ 和 Ruff（`ruff` 或 `uvx`）。严格模式还要求 Node.js 和 Bash。
+- 离线浏览器门禁用 `python tools/ci/view-e2e.py`，也可给快速验证加 `--view-e2e`（PowerShell 支持 `-ViewE2E`）。加 `--url http://10.29.0.9:8080` 可做实机只读冒烟（PowerShell 支持 `-Url`）。
+- `host-tests` 包含 `voice-logic` 和 `fuzz-*` CTest，关闭 `MICRODUCK_BUILD_VOICE` 与 `MICRODUCK_BUILD_LOCAL_ASR` 时仍可运行。
 - 可选端侧增量构建和测试 `tools/dev/verify.ps1 -Remote radxa@10.29.0.9`。需要免密 SSH，禁止硬编码密码。
 - 也可用 `MICRODUCK_BOARD_HOST` 指定板端地址。设置该变量后，可用 `--fast` 强制运行本地验证。
 - 完整 CI 以 `.github/workflows/build-debs.yml` 为准，包含 ASan/UBSan、clang-tidy、CTest 和 rootfs install-test。

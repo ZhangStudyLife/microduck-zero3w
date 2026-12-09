@@ -53,7 +53,7 @@ def shellcheck_command(shellcheck):
     return [shellcheck, "-x", *sorted({path for path in paths if Path(path).is_file()})]
 
 
-def verify_local(strict):
+def verify_local(strict, view_e2e=False, url=None):
     start = time.monotonic()
     python_files = git_paths("ls-files", "-co", "--exclude-standard", "-z", "--", "*.py")
     sources = sorted({path for path in python_files if Path(path).is_file()} | set(PYTHON_CLIS))
@@ -76,6 +76,11 @@ def verify_local(strict):
     results[step(4, f"Python bytecode ({len(sources)} files)", [*python, "-m", "py_compile", *sources])] += 1
     shell = shellcheck_command(shutil.which("shellcheck"))
     results[step(5, "ShellCheck", shell, absent="shellcheck unavailable")] += 1
+    if view_e2e or url:
+        command = [*python, "tools/ci/view-e2e.py"]
+        if url:
+            command.extend(("--url", url))
+        results[step(6, "View E2E", command)] += 1
 
     print("\nTotal  PASS  FAIL  SKIP  Seconds")
     print(f"{sum(results.values()):>5}  {results['PASS']:>4}  {results['FAIL']:>4}  {results['SKIP']:>4}"
@@ -164,16 +169,20 @@ def main():
     parser.add_argument("--no-voice", "-NoVoice", action="store_true", help="disable voice and local ASR in the remote build")
     parser.add_argument("--selftest", "-Selftest", action="store_true", help="run the installed offline board selftest")
     parser.add_argument("--strict", "-Strict", action="store_true", help="require Bash and Node.js in local mode")
+    parser.add_argument("--view-e2e", "-ViewE2E", action="store_true", help="also run the headless browser tests")
+    parser.add_argument("--url", "-Url", help="run the browser smoke test read-only against this URL")
     args = parser.parse_args()
-    if not args.fast and not args.remote:
+    if not args.fast and not args.remote and not (args.view_e2e or args.url):
         args.remote = os.environ.get("MICRODUCK_BOARD_HOST")
+    if args.remote and (args.view_e2e or args.url):
+        parser.error("browser E2E is a local verification option")
     if args.remote and not PurePosixPath(args.remote_dir).is_absolute():
         parser.error("--remote-dir must be an absolute path on the board")
     os.chdir(ROOT)
     try:
         if args.remote:
             return verify_remote(args)
-        return verify_local(args.strict or os.name != "nt")
+        return verify_local(args.strict or os.name != "nt", args.view_e2e, args.url)
     except (OSError, subprocess.SubprocessError, tarfile.TarError) as error:
         print(f"[FAIL] {error}", file=sys.stderr)
         return 1

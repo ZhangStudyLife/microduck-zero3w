@@ -2,7 +2,7 @@
 #include "audio_fe.hpp"
 #include "audio_queue.hpp"
 #include "ipc.hpp"
-#include "kws.hpp"
+#include "voice_logic.hpp"
 #include <microduck/mic.hpp>
 #include <microduck/speaker.hpp>
 #include <microduck/doubao_asr.hpp>
@@ -34,7 +34,7 @@
 #include <vector>
 
 namespace {
-using std::string;
+using namespace microduck::voice;
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono_literals;
 
@@ -48,21 +48,6 @@ double rss_mb() {
     while (std::getline(f, line))
         if (line.compare(0, 6, "VmHWM:") == 0) return std::stol(line.substr(6)) / 1024.0;
     return 0;
-}
-
-string quote(const string& s) { return "\"" + json_escape(s) + "\""; }
-
-bool is_valid_kws_engine(const string& e) {
-    return e == "tcn-friday" || e == "sherpa-en-int8" || e == "sherpa-en-fp32" ||
-           e == "sherpa-zhen-c8-int8" || e == "sherpa-zhen-c8-fp32" ||
-           e == "sherpa-zhen-c16-int8" || e == "sherpa-zhen-c16-fp32";
-}
-
-bool is_valid_asr_backend(const string& b) {
-    return b == "doubao-2.0" || b == "cpu-zipformer-small" || b == "cpu-zipformer" ||
-           b == "cpu-paraformer" || b == "rknn-paraformer" || b == "rknn-sensevoice" ||
-           b == "vad-sensevoice" || b == "vad-paraformer" || b == "cloud-aliyun" ||
-           b == "cloud-doubao";
 }
 
 bool env_nonempty(const char* name) {
@@ -84,27 +69,6 @@ int mem_avail_mb() {
         }
     }
     return -1;
-}
-
-std::vector<string> read_keywords_file(const string& path) {
-    std::vector<string> out;
-    std::ifstream in(path);
-    string line;
-    while (std::getline(in, line)) {
-        auto s = line.find_first_not_of(" \t\r\n");
-        if (s == string::npos || line[s] == '#') continue;
-        auto e = line.find_last_not_of(" \t\r\n");
-        string trimmed = line.substr(s, e - s + 1);
-        string label = trimmed;
-        auto at = trimmed.rfind('@');
-        if (at != string::npos && at + 1 < trimmed.size()) {
-            label = trimmed.substr(at + 1);
-        }
-        if (label == "HEY_FRIDAY") label = "Hey Friday";
-        if (std::find(out.begin(), out.end(), label) == out.end())
-            out.push_back(std::move(label));
-    }
-    return out;
 }
 
 struct KwsProbe {
@@ -161,10 +125,6 @@ struct AsrProbe {
     bool uses_threads = false;
     int mem_mb = 5;
 };
-
-bool is_cloud_asr(const string& b) {
-    return b == "doubao-2.0" || b == "cloud-aliyun" || b == "cloud-doubao";
-}
 
 AsrProbe probe_asr_backend(const string& id, const string& models_dir) {
     AsrProbe p;
@@ -241,126 +201,6 @@ AsrProbe probe_asr_backend(const string& id, const string& models_dir) {
     return p;
 }
 
-struct Options {
-    KwsConfig kws;
-    AudioFeConfig fe;
-    bool bench = false, verify = true, ding = true;
-    int preroll = 2000, hot = 6000, chunk = 60;
-    string sock = VOICE_SOCK, card = "MicroDuck", config_path = VOICE_CONFIG;
-    string asr_primary = "doubao-2.0";
-    string asr_secondary;
-    string asr_models_dir = ASR_MODELS_DIR;
-    int asr_threads = 2;
-    std::vector<string> files;
-};
-
-// Minimal flat JSON object parser for IPC commands and voice.conf.
-std::unordered_map<string, string> parse_flat_json(const string& s) {
-    std::unordered_map<string, string> out;
-    size_t i = s.find('{');
-    if (i == string::npos) return out;
-    ++i;
-    auto skip_ws = [&] {
-        while (i < s.size() && std::isspace(static_cast<unsigned char>(s[i]))) ++i;
-    };
-    auto read_str = [&]() -> string {
-        string r;
-        if (i >= s.size() || s[i] != '"') return r;
-        ++i;
-        while (i < s.size() && s[i] != '"') {
-            if (s[i] == '\\' && i + 1 < s.size()) {
-                char c = s[++i];
-                if (c == 'n') r.push_back('\n');
-                else if (c == 'r') r.push_back('\r');
-                else if (c == 't') r.push_back('\t');
-                else r.push_back(c);
-            } else {
-                r.push_back(s[i]);
-            }
-            ++i;
-        }
-        if (i < s.size() && s[i] == '"') ++i;
-        return r;
-    };
-    while (i < s.size()) {
-        skip_ws();
-        if (i >= s.size() || s[i] == '}') break;
-        if (s[i] == ',') { ++i; continue; }
-        if (s[i] != '"') break;
-        string key = read_str();
-        skip_ws();
-        if (i >= s.size() || s[i] != ':') break;
-        ++i;
-        skip_ws();
-        if (i >= s.size()) break;
-        string val;
-        if (s[i] == '"') {
-            val = read_str();
-        } else {
-            size_t start = i;
-            while (i < s.size() && s[i] != ',' && s[i] != '}' && !std::isspace(static_cast<unsigned char>(s[i]))) ++i;
-            val = s.substr(start, i - start);
-        }
-        if (!key.empty()) out[std::move(key)] = std::move(val);
-    }
-    return out;
-}
-
-bool parse_bool_str(const string& v, bool& out) {
-    if (v == "true" || v == "1") { out = true; return true; }
-    if (v == "false" || v == "0") { out = false; return true; }
-    return false;
-}
-
-bool parse_int_str(const string& v, int min_v, int max_v, int& out) {
-    size_t end = 0;
-    try {
-        int n = std::stoi(v, &end);
-        if (end != v.size() || n < min_v || n > max_v) return false;
-        out = n;
-        return true;
-    } catch (...) {
-        return false;
-    }
-}
-
-bool parse_float_str(const string& v, float min_v, float max_v, float& out) {
-    size_t end = 0;
-    try {
-        float n = std::stof(v, &end);
-        if (end != v.size() || !std::isfinite(n) || n < min_v || n > max_v) return false;
-        out = n;
-        return true;
-    } catch (...) {
-        return false;
-    }
-}
-
-string config_json(const Options& o) {
-    char buf[1024];
-    int n = std::snprintf(
-        buf, sizeof(buf),
-        R"({"kws_engine":%s,"thresh":%.3f,"boost":%.2f,"cons":%d,"cooldown_ms":%d,"threads":%d,)"
-        R"("agc":%s,"gain":%.2f,"verify":%s,"ding":%s,"preroll":%d,"hot":%d,)"
-        R"("asr_primary":%s,"asr_secondary":%s,"asr_threads":%d})",
-        quote(o.kws.engine).c_str(),
-        o.kws.effective_threshold(),
-        o.kws.boost,
-        o.kws.cons_frames,
-        o.kws.cooldown_ms,
-        o.kws.threads,
-        o.fe.agc ? "true" : "false",
-        o.fe.gain,
-        o.verify ? "true" : "false",
-        o.ding ? "true" : "false",
-        o.preroll,
-        o.hot,
-        quote(o.asr_primary).c_str(),
-        quote(o.asr_secondary).c_str(),
-        o.asr_threads);
-    return n > 0 ? string(buf, static_cast<size_t>(n)) : "{}";
-}
-
 string capabilities_json(const Options& o) {
     static constexpr const char* kws_ids[] = {
         "sherpa-en-int8", "sherpa-en-fp32",
@@ -408,103 +248,6 @@ string capabilities_json(const Options& o) {
     }
     s += "]}";
     return s;
-}
-
-void apply_kv(const std::unordered_map<string, string>& kv, Options& o,
-              bool& kws_changed, bool& fe_changed, string& err) {
-    Options next = o;
-    auto it = kv.find("kws_engine");
-    if (it != kv.end()) {
-        if (!is_valid_kws_engine(it->second)) { err = "invalid kws_engine"; return; }
-        if (next.kws.engine != it->second) { next.kws.engine = it->second; kws_changed = true; }
-    }
-    if ((it = kv.find("thresh")) != kv.end()) {
-        float v;
-        if (!parse_float_str(it->second, 0.01f, 0.999f, v)) { err = "invalid thresh"; return; }
-        if (std::abs(next.kws.effective_threshold() - v) > 1e-4f) {
-            next.kws.threshold = v; kws_changed = true;
-        }
-    }
-    if ((it = kv.find("boost")) != kv.end()) {
-        float v;
-        if (!parse_float_str(it->second, 0.1f, 5.0f, v)) { err = "invalid boost"; return; }
-        if (std::abs(next.kws.boost - v) > 1e-4f) { next.kws.boost = v; kws_changed = true; }
-    }
-    if ((it = kv.find("cons")) != kv.end()) {
-        int v;
-        if (!parse_int_str(it->second, 1, 20, v)) { err = "invalid cons"; return; }
-        if (next.kws.cons_frames != v) { next.kws.cons_frames = v; kws_changed = true; }
-    }
-    if ((it = kv.find("cooldown_ms")) != kv.end()) {
-        int v;
-        if (!parse_int_str(it->second, 100, 10000, v)) { err = "invalid cooldown_ms"; return; }
-        if (next.kws.cooldown_ms != v) { next.kws.cooldown_ms = v; kws_changed = true; }
-    }
-    if ((it = kv.find("threads")) != kv.end()) {
-        int v;
-        if (!parse_int_str(it->second, 1, 4, v)) { err = "invalid threads"; return; }
-        if (next.kws.threads != v) { next.kws.threads = v; kws_changed = true; }
-    }
-    if ((it = kv.find("agc")) != kv.end()) {
-        bool v;
-        if (!parse_bool_str(it->second, v)) { err = "invalid agc"; return; }
-        if (next.fe.agc != v) { next.fe.agc = v; fe_changed = true; }
-    }
-    if ((it = kv.find("gain")) != kv.end()) {
-        float v;
-        if (!parse_float_str(it->second, 1.0f, 64.0f, v)) { err = "invalid gain"; return; }
-        if (std::abs(next.fe.gain - v) > 1e-4f) { next.fe.gain = v; fe_changed = true; }
-    }
-    if ((it = kv.find("verify")) != kv.end()) {
-        if (!parse_bool_str(it->second, next.verify)) { err = "invalid verify"; return; }
-    }
-    if ((it = kv.find("ding")) != kv.end()) {
-        if (!parse_bool_str(it->second, next.ding)) { err = "invalid ding"; return; }
-    }
-    if ((it = kv.find("preroll")) != kv.end()) {
-        if (!parse_int_str(it->second, 0, 3800, next.preroll)) { err = "invalid preroll"; return; }
-    }
-    if ((it = kv.find("hot")) != kv.end()) {
-        if (!parse_int_str(it->second, 500, 30000, next.hot)) { err = "invalid hot"; return; }
-    }
-    if ((it = kv.find("asr_primary")) != kv.end()) {
-        if (!is_valid_asr_backend(it->second)) { err = "invalid asr_primary"; return; }
-        next.asr_primary = it->second;
-    }
-    if ((it = kv.find("asr_secondary")) != kv.end()) {
-        if (!it->second.empty() && !is_valid_asr_backend(it->second)) { err = "invalid asr_secondary"; return; }
-        next.asr_secondary = it->second;
-    }
-    if ((it = kv.find("asr_threads")) != kv.end()) {
-        if (!parse_int_str(it->second, 1, 4, next.asr_threads)) { err = "invalid asr_threads"; return; }
-    }
-    if (next.asr_secondary == next.asr_primary) next.asr_secondary.clear();
-    if (next.asr_primary != "doubao-2.0") next.verify = false;
-    o = std::move(next);
-}
-
-void load_config_file(const string& path, Options& o) {
-    std::ifstream in(path);
-    if (!in) return;
-    string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    auto kv = parse_flat_json(content);
-    bool kws_changed = false, fe_changed = false;
-    string err;
-    apply_kv(kv, o, kws_changed, fe_changed, err);
-    if (!err.empty()) {
-        std::fprintf(stderr, "fridayd: config file %s ignored (%s)\n", path.c_str(), err.c_str());
-    }
-}
-
-bool save_config_file(const string& path, const Options& o) {
-    string tmp = path + ".tmp";
-    {
-        std::ofstream out(tmp, std::ios::trunc);
-        if (!out) return false;
-        out << config_json(o) << "\n";
-        if (!out) return false;
-    }
-    return std::rename(tmp.c_str(), path.c_str()) == 0;
 }
 
 Options parse(int argc, char** argv) {
@@ -661,38 +404,7 @@ int bench(const Options& o, KwsEngine& kws) {
     return 0;
 }
 
-bool match_and_strip_wake(const string& text, string& stripped) {
-    string lower = text;
-    for (char& c : lower) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
-    size_t best = string::npos, end = 0;
-    for (const string phrase : {"hey friday", "hey, friday", "friday", "星期五", "天猫精灵"}) {
-        auto at = lower.find(phrase);
-        if (at < best) { best = at; end = at + phrase.size(); }
-    }
-    stripped = text;
-    if (best == string::npos) return false;
-    while (end < text.size()) {
-        unsigned char c = text[end];
-        if (std::isspace(c) || std::ispunct(c)) { ++end; continue; }
-        size_t before = end;
-        for (const char* mark : {"，","。","！","？","、","：","；","…","”","“"})
-            if (text.compare(end, std::strlen(mark), mark) == 0) { end += std::strlen(mark); break; }
-        if (end == before) break;
-    }
-    stripped = text.substr(end);
-    return true;
-}
-
 // Unified ASR adapter supporting both DoubaoAsr (v2.0) and local/cloud Asr profiles.
-struct UnifiedResult {
-    int64_t received_ms = 0;
-    string text;
-    string finalized;
-    string utterance;
-    int definite_count = 0;
-    bool is_final = false;
-};
-
 struct SlotLoadInfo {
     string state = "idle";  // "idle" | "loading" | "ready" | "error"
     string backend;
@@ -1226,40 +938,7 @@ private:
 
 volatile sig_atomic_t interrupted = 0;
 void interrupt(int) { interrupted = 1; }
-enum State { IDLE, VERIFYING, LISTENING, HOT_WINDOW };
-constexpr const char* names[] = {"IDLE", "VERIFYING", "LISTENING", "HOT_WINDOW"};
 struct Wake { uint64_t seq; int64_t time; KwsHit hit; bool manual; };
-
-struct SessionTracker {
-    string backend;
-    int64_t connect_ms = -1;
-    int64_t ttft_ms = -1;
-    int64_t total_ms = -1;
-    int definite = 0;
-    string previous;
-    string raw_text;
-    string final_text;
-    std::mutex mu;
-    std::vector<UnifiedResult> results;
-
-    void reset(const string& b) {
-        backend = b;
-        connect_ms = -1;
-        ttft_ms = -1;
-        total_ms = -1;
-        definite = 0;
-        previous.clear();
-        raw_text.clear();
-        final_text.clear();
-        std::lock_guard lock(mu);
-        results.clear();
-    }
-
-    void push(const UnifiedResult& r) {
-        std::lock_guard lock(mu);
-        results.push_back(r);
-    }
-};
 
 int live(Options& o, KwsEngine& kws) {
     Microphone mic;
@@ -1373,11 +1052,11 @@ int live(Options& o, KwsEngine& kws) {
     int64_t kws_load_start = 0, kws_load_ms = 0;
     bool finishing = false;
     std::future<void> chime;
-    State state = IDLE;
+    SessionTiming timing;
+    State& state = timing.state;
     Wake wake{};
     uint64_t cursor = 0;
-    int wakes = 0, rejects = 0;
-    int64_t deadline = 0, preroll_ms = 0, verify_ready_ms = 0, last_telemetry = 0, last_preload_warn = 0;
+    int64_t preroll_ms = 0, last_telemetry = 0, last_preload_warn = 0;
     int64_t last_connect_ms = -1, last_ttft_ms = -1, last_preroll_ms = -1;
     bool wake_stripped = false;
     bool ding_pending = false;
@@ -1446,7 +1125,7 @@ int live(Options& o, KwsEngine& kws) {
         auto pi = primary_asr.load_info();
         auto si = secondary_asr.load_info();
         auto ki = kws_load_info();
-        return "\"state\":" + quote(names[state]) +
+        return "\"state\":" + quote(state_names[state]) +
                ",\"connecting\":" + string(is_connecting() ? "true" : "false") +
                ",\"verify_effective\":" + string(verify_eff ? "true" : "false") +
                ",\"kws_load\":" + load_info_json(ki) +
@@ -1455,8 +1134,8 @@ int live(Options& o, KwsEngine& kws) {
                ",\"primary_dropped_frames\":" + std::to_string(primary_asr.dropped_frames()) +
                ",\"secondary_dropped_frames\":" + std::to_string(secondary_asr.dropped_frames()) +
                ",\"engine\":" + quote(o.kws.engine) +
-               ",\"wakes\":" + std::to_string(wakes) +
-               ",\"rejects\":" + std::to_string(rejects) +
+               ",\"wakes\":" + std::to_string(timing.wakes) +
+               ",\"rejects\":" + std::to_string(timing.rejects) +
                ",\"peak_mb\":" + std::to_string(rss_mb()) +
                ",\"rms_db\":" + std::to_string(rms_db) +
                ",\"last_connect_ms\":" + std::to_string(last_connect_ms) +
@@ -1467,7 +1146,7 @@ int live(Options& o, KwsEngine& kws) {
     };
     auto transition = [&](State next, const string& fields = "") {
         state = next;
-        event("state", ",\"v\":" + quote(names[state]) + fields);
+        event("state", ",\"v\":" + quote(state_names[state]) + fields);
     };
     auto emit_session_summary = [&](const string& reason) {
         if (primary_tr.backend.empty()) return;
@@ -1516,7 +1195,7 @@ int live(Options& o, KwsEngine& kws) {
         transition(IDLE, ",\"reason\":" + quote(reason));
     };
     auto accept = [&](const string& stripped) {
-        ++wakes;
+        timing.record_wake();
         session_active = true;
         last_connect_ms = primary_tr.connect_ms;
         last_ttft_ms = primary_tr.ttft_ms;
@@ -1536,7 +1215,7 @@ int live(Options& o, KwsEngine& kws) {
                (has_secondary ? (" / B=" + std::to_string(secondary_tr.connect_ms) + "ms") : "") +
                " preroll=" + std::to_string(preroll_ms) + "ms");
         if (state != LISTENING) transition(LISTENING);
-        deadline = now_ms() + o.hot;
+        timing.restart_hot_window(now_ms(), o.hot);
         ding_pending = o.ding && stripped.empty();
     };
     auto drain = [&](bool burst) {
@@ -1567,7 +1246,7 @@ int live(Options& o, KwsEngine& kws) {
                 if (r.received_ms - wake.time <= 2500 && match_and_strip_wake(tr.raw_text, stripped)) {
                     accept(stripped);
                 } else if (!tr.raw_text.empty() && (r.definite_count > 0 || tr.raw_text.size() >= 18)) {
-                    ++rejects;
+                    timing.record_rejection();
                     event("wake_rejected", ",\"text\":" + quote(tr.raw_text));
                     log_ev("warn", "KWS", "云端校验拦截误触: " + tr.raw_text);
                     idle("wake_rejected");
@@ -1579,7 +1258,7 @@ int live(Options& o, KwsEngine& kws) {
             auto publish = [&](const char* kind, const string& text, const string& fields = "") {
                 if (drive_sm) {
                     ding_pending = false;
-                    deadline = now_ms() + o.hot;
+                    timing.restart_hot_window(now_ms(), o.hot);
                 }
                 event(kind, ",\"role\":" + quote(role) + ",\"backend\":" + quote(tr.backend) +
                       ",\"text\":" + quote(text) + fields);
@@ -1793,7 +1472,7 @@ int live(Options& o, KwsEngine& kws) {
                 tbuf, sizeof(tbuf),
                 "{\"ts\":%lld,\"ev\":\"telemetry\",\"state\":%s,\"connecting\":%s,\"rms_db\":%.1f,\"kws_score\":%.3f,\"gain\":%.1f,"
                 "\"k_load\":%s,\"k_load_ms\":%lld,\"p_load\":%s,\"p_load_ms\":%lld,\"s_load\":%s,\"s_load_ms\":%lld}",
-                static_cast<long long>(now), quote(names[state]).c_str(),
+                static_cast<long long>(now), quote(state_names[state]).c_str(),
                 is_connecting() ? "true" : "false",
                 rms_db, peak_x / 1000.0, live_gain_x100.load() / 100.0,
                 quote(ki.state).c_str(), static_cast<long long>(ki.state == "loading" ? ki.elapsed_ms : ki.load_ms),
@@ -1891,7 +1570,7 @@ int live(Options& o, KwsEngine& kws) {
                 has_secondary = false;
             }
             if (!drain(true)) { idle("asr_error"); continue; }
-            verify_ready_ms = now_ms();
+            timing.verify_ready_ms = now_ms();
             if (!session_verify) accept("");
         }
         if (state != IDLE) {
@@ -1900,13 +1579,13 @@ int live(Options& o, KwsEngine& kws) {
                 if (state != IDLE && !drain(false)) { idle("asr_error"); continue; }
             }
             now = now_ms();
-            if (state == VERIFYING && session_verify && !network.valid() && now - verify_ready_ms >= 2500) {
-                ++rejects;
+            if (timing.verification_timed_out(now, session_verify, network.valid())) {
+                timing.record_rejection();
                 event("wake_rejected", ",\"text\":" + quote(primary_tr.raw_text));
                 log_ev("warn", "KWS", "云端校验超时拦截");
                 idle("wake_rejected");
-            } else if (session_active && (state == HOT_WINDOW || state == LISTENING)) {
-                deadline = std::max(deadline, last_voice.load() + o.hot);
+            } else if (timing.in_hot_window(session_active)) {
+                timing.extend_hot_window(last_voice.load(), o.hot);
                 if (ding_pending && now - last_voice.load() >= 200) {
                     ding_pending = false;
                     chime = std::async(std::launch::async, [&] {
@@ -1918,7 +1597,7 @@ int live(Options& o, KwsEngine& kws) {
                         }
                     });
                 }
-                if (!network.valid() && now >= deadline) {
+                if (timing.hot_window_expired(now, network.valid())) {
                     if (!drain(true)) { idle("asr_error"); continue; }
                     finishing = true;
                     bool do_sec = has_secondary;
