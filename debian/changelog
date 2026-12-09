@@ -1,3 +1,20 @@
+microduck (0.2.0) bookworm; urgency=medium
+
+  * Establish the 0.2.0+ engineering verification framework and mandatory
+    AGENTS.md / PR governance checklist for all future releases.
+  * Add deterministic architecture and frontend DOM/API/JS contract checks
+    (tools/ci/arch-check.py), Ruff static analysis, and fast verify entry
+    points (tools/dev/verify.ps1 and tools/dev/verify.sh).
+  * Add locked headless Chromium view E2E gate (tools/ci/view-e2e.py) in CI
+    and read-only live-board smoke testing.
+  * Extract testable voice logic (voice_logic.hpp), add voice-logic CTests,
+    deterministic ASan/UBSan protocol fuzzing (fuzz-parsers-test), and a 75%
+    host core gcovr coverage ratchet.
+  * Add read-only board HIL benchmark and baseline regression gate
+    (tools/board/hil_bench.py) with offline unit tests.
+
+ -- ZhangStudyLife <174326754+ZhangStudyLife@users.noreply.github.com>  Wed, 09 Dec 2026 23:32:00 +0800
+
 microduck (0.1.7) bookworm; urgency=medium
 
   * Slim microduck-voice-models (0.2.0) to a single bilingual INT8 wake-word

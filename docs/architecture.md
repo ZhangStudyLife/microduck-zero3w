@@ -135,8 +135,11 @@ gh workflow run build-image.yml -f package_run=<包构建的run_id> -f route=off
 
 ## 加新模块时的几个约定
 
+> **0.2.0+ 强门禁约定**：自 `0.2.0` 起，所有人类开发与 AI Agent 协作均须严格遵守根目录 [AGENTS.md](../AGENTS.md) 中的架构边界、硬件红线与自动化验证门禁，所有合入 `main` 的改动均须通过 PR CI 全量检查。
+
 1. 在根目录 `CMakeLists.txt` 接入新目录，守护进程加对应的 `MICRODUCK_BUILD_*` 开关。
 2. 公共库用 `microduck_library` 导出为 `microduck::<名字>`，头文件放 `include/microduck/`，放进 `libmicroduck0` / `libmicroduck-dev`。
 3. 新守护进程在 `debian/control` 加分包并写对应 `.install`；systemd unit 跑在 `microduck:microduck` 下（带 `NoNewPrivileges=yes`、`RuntimeDirectoryMode=0750`、`UMask=0007`）；socket 路径统一登记到 `paths.hpp`。
 4. 在 `tests/CMakeLists.txt` 补上 CTest 用例。
 5. 把新包、服务和 socket 补进 `tools/ci/install-test.sh` 和 `tools/board/selftest.py`。
+6. 提交前运行 `tools/dev/verify.ps1 -Strict -ViewE2E`（或 `bash tools/dev/verify.sh --view-e2e`）确保 `arch-check.py`、单测、Ruff 与前端 E2E 全绿。

@@ -133,6 +133,11 @@ document.getElementById("template-id");
         self.append(arch.PATHS, 'inline constexpr char FAKE_SOCK[] = "/run/microduck/fake/state.sock";')
         self.assert_rule_fails(arch.check_sockets, r"tools/board/selftest\.py: missing @FAKE_SOCK@")
 
+    def test_catches_missing_governance_docs(self):
+        self.assert_rule_fails(arch.check_governance, r"AGENTS\.md: missing repository agent governance document")
+        self.copy("AGENTS.md")
+        self.assert_rule_fails(arch.check_governance, r"\.github/pull_request_template\.md: missing PR governance checklist")
+
 
 if __name__ == "__main__":
     unittest.main()

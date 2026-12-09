@@ -413,6 +413,24 @@ def check_credentials(root):
     return errors
 
 
+def check_governance(root):
+    errors = []
+    agents = Path("AGENTS.md")
+    if not (root / agents).is_file():
+        errors.append("AGENTS.md: missing repository agent governance document")
+    else:
+        content = read(root, agents)
+        for token in ("tools/dev/verify.ps1", "tools/ci/view-e2e.py", "tools/board/hil_bench.py", "0.2.0"):
+            if token not in content:
+                errors.append(f"AGENTS.md: missing required governance reference {token!r}")
+    pr_template = Path(".github/pull_request_template.md")
+    if not (root / pr_template).is_file():
+        errors.append(".github/pull_request_template.md: missing PR governance checklist")
+    elif "AGENTS.md" not in read(root, pr_template):
+        errors.append(".github/pull_request_template.md: must reference AGENTS.md")
+    return errors
+
+
 def report(label, check, *args):
     try:
         errors = check(*args)
@@ -447,6 +465,7 @@ def main():
     failed |= report("frontend DOM and API contracts", check_frontend, root)
     failed |= report_syntax("frontend JavaScript syntax", check_js_syntax, root, shutil.which("node"), "node", args.strict)
     failed |= report("daemon module alignment", check_modules, root)
+    failed |= report("governance documents", check_governance, root)
     failed |= report("tracked credentials", check_credentials, root)
     return int(failed)
 

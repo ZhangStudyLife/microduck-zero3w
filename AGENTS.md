@@ -42,3 +42,11 @@
 - 新增 Unix socket 和配置路径统一登记在 `libs/ipc/include/microduck/ipc/paths.hpp`，新增 socket 同步接入 `tools/board/selftest.py`。`daemons/control` 可通过 `RUNTIME_DIRECTORY` 覆盖运行目录供宿主测试。
 - 外部二进制、模型和镜像必须在锁文件中锁定，并验证 SHA256 或 SHA512。禁止无哈希裸下载。
 - 禁止用删测试、放宽断言阈值或全局关闭 lint 规则来通过验证。交付时附实际运行的命令、退出码和关键输出。
+
+## 0.2.0+ 强门禁交付要求
+
+- 自 `0.2.0` 起，所有发往 `main` 的 PR、日常功能改动、代码精简与性能优化均必须严格遵守本仓库架构约定（见 `docs/architecture.md`）与本文件全部约束。
+- 提交前必须通过本地门禁：`tools/dev/verify.ps1 -Strict -ViewE2E`（Windows）或 `bash tools/dev/verify.sh --view-e2e`（Linux / WSL）。
+- 改动 C++ 源码时，必须在 Linux / ARM64 下通过 `-Wall -Wextra -Wformat=2 -Werror -fsanitize=address,undefined` 编译与全量 `ctest`，并维持 `gcovr` 核心行覆盖率棘轮（不低于 75%）。
+- 涉及端侧性能、资源占用、语音、摄像头或 IMU 改动时，须在 PR 中附带 `tools/board/hil_bench.py` 实测或 `--baseline` 对比结果。
+- 合并至 `main` 必须经由 PR 且 CI 全部门禁（`lint`、`view-e2e`、`packages`、`install-test`）全绿。
