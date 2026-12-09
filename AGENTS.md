@@ -29,12 +29,14 @@
 - 离线浏览器门禁用 `python tools/ci/view-e2e.py`，也可给快速验证加 `--view-e2e`（PowerShell 支持 `-ViewE2E`）。加 `--url http://10.29.0.9:8080` 可做实机只读冒烟（PowerShell 支持 `-Url`）。
 - `host-tests` 包含 `voice-logic` 和 `fuzz-*` CTest，关闭 `MICRODUCK_BUILD_VOICE` 与 `MICRODUCK_BUILD_LOCAL_ASR` 时仍可运行。
 - 可选端侧增量构建和测试 `tools/dev/verify.ps1 -Remote radxa@10.29.0.9`。需要免密 SSH，禁止硬编码密码。
+- 板上只读采集用 `python3 tools/board/hil_bench.py`。开发机用 `python tools/board/hil_bench.py --remote radxa@10.29.0.9 --with-view-e2e`，可加 `--baseline <prev.json>` 或通过 `tools/dev/verify.ps1 -Hil -Remote radxa@10.29.0.9` 独立运行。
 - 也可用 `MICRODUCK_BOARD_HOST` 指定板端地址。设置该变量后，可用 `--fast` 强制运行本地验证。
 - 完整 CI 以 `.github/workflows/build-debs.yml` 为准，包含 ASan/UBSan、clang-tidy、CTest 和 rootfs install-test。
 
 ## 工程与硬件约束
 
 - 目标板为 Radxa Zero 3W（RK3566，1 GB RAM，无风扇被动散热）。语音唤醒和 ASR 推理默认保持 `--threads 1`。`daemons/voice/BENCHMARK_REPORT.md` 记录了双线程反而更慢、SoC 升至 82 ℃ 并接近降频线。增加常驻内存或线程数前必须取得板端基准数据。
+- 端侧 HIL 门禁要求 SoC 峰值不超过 78 ℃，在 1 GB RAM 预算内保留至少 180 MB 可用内存，语音 WAV 负样本零误触。正式基线使用相同负载和 WAV 样本，并采样 `--resource-seconds 60`。
 - `microduck-control.service` 必须通过 `daemons/control/50-microduck-control.preset` 保持默认 `disabled`，绝不能开机自动接管 S288 舵机总线。
 - 在板端运行 `at32-imuctl` 直接访问 IMU 串口前，先运行 `sudo systemctl stop microduck-imu`，确保串口独占。
 - 新增 Unix socket 和配置路径统一登记在 `libs/ipc/include/microduck/ipc/paths.hpp`，新增 socket 同步接入 `tools/board/selftest.py`。`daemons/control` 可通过 `RUNTIME_DIRECTORY` 覆盖运行目录供宿主测试。

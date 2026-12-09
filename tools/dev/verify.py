@@ -171,15 +171,27 @@ def main():
     parser.add_argument("--strict", "-Strict", action="store_true", help="require Bash and Node.js in local mode")
     parser.add_argument("--view-e2e", "-ViewE2E", action="store_true", help="also run the headless browser tests")
     parser.add_argument("--url", "-Url", help="run the browser smoke test read-only against this URL")
+    parser.add_argument("--hil", "-Hil", action="store_true", help="run board HIL and the read-only view smoke test")
+    parser.add_argument("--baseline", "-Baseline", type=Path, help="compare HIL metrics with this earlier JSON report")
     args = parser.parse_args()
     if not args.fast and not args.remote and not (args.view_e2e or args.url):
         args.remote = os.environ.get("MICRODUCK_BOARD_HOST")
     if args.remote and (args.view_e2e or args.url):
         parser.error("browser E2E is a local verification option")
-    if args.remote and not PurePosixPath(args.remote_dir).is_absolute():
+    if args.hil and not args.remote:
+        parser.error("--hil requires --remote or MICRODUCK_BOARD_HOST")
+    if args.baseline and not args.hil:
+        parser.error("--baseline requires --hil")
+    if args.remote and not args.hil and not PurePosixPath(args.remote_dir).is_absolute():
         parser.error("--remote-dir must be an absolute path on the board")
+    baseline = args.baseline.resolve() if args.baseline else None
     os.chdir(ROOT)
     try:
+        if args.hil:
+            command = [sys.executable, "-X", "utf8", "tools/board/hil_bench.py", "--remote", args.remote, "--with-view-e2e"]
+            if baseline:
+                command.extend(("--baseline", str(baseline)))
+            return int(step(1, "Board HIL and read-only view smoke", command) == "FAIL")
         if args.remote:
             return verify_remote(args)
         return verify_local(args.strict or os.name != "nt", args.view_e2e, args.url)

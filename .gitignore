@@ -1,4 +1,5 @@
 tools/radio-audit/results/
+tools/board/results/
 *.img
 *.img.xz
 *.tar.zst
