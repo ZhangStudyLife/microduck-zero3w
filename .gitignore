@@ -1,4 +1,5 @@
 tools/radio-audit/results/
+tools/board/results/
 *.img
 *.img.xz
 *.tar.zst
@@ -19,3 +20,7 @@ __pycache__/
 *.changes
 /out/
 .apt-repo.*/
+端侧账号.txt
+*.secret
+board.local.env
+.env.local

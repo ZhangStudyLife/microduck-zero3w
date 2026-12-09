@@ -17,6 +17,19 @@ target_include_directories(voice-ipc-test PRIVATE ${voice_src})
 target_link_libraries(voice-ipc-test PRIVATE microduck_ipc)
 add_test(NAME voice-ipc COMMAND voice-ipc-test)
 
+add_executable(voice-logic-test voice_logic.cpp ${voice_src}/ipc.cpp)
+target_include_directories(voice-logic-test PRIVATE ${voice_src})
+target_link_libraries(voice-logic-test PRIVATE microduck_ipc Threads::Threads)
+add_test(NAME voice-logic COMMAND voice-logic-test)
+
+add_executable(fuzz-parsers-test fuzz_parsers.cpp ${voice_src}/ipc.cpp)
+target_include_directories(fuzz-parsers-test PRIVATE ${voice_src} ${PROJECT_SOURCE_DIR}/daemons/cam/src
+    ${PROJECT_SOURCE_DIR}/daemons/gamepad/src ${PROJECT_SOURCE_DIR}/libs/speech/src)
+target_link_libraries(fuzz-parsers-test PRIVATE microduck_imu microduck_ipc Threads::Threads ZLIB::ZLIB util)
+foreach(scenario at32-package at32-serial speech-json config-parsers audio-fe)
+    add_test(NAME fuzz-${scenario} COMMAND fuzz-parsers-test ${scenario})
+endforeach()
+
 set(speech_dir ${PROJECT_SOURCE_DIR}/libs/speech)
 add_executable(cloud-client-test cloud_client.cpp ${speech_dir}/src/doubao_asr.cpp)
 target_include_directories(cloud-client-test PRIVATE ${speech_dir}/include)
@@ -32,7 +45,7 @@ foreach(scenario success hang partial-close disconnect)
         $<TARGET_FILE:cloud-client-test> ${scenario})
 endforeach()
 
-set(test_targets microduck-regression settings-test voice-ipc-test cloud-client-test)
+set(test_targets microduck-regression settings-test voice-ipc-test voice-logic-test fuzz-parsers-test cloud-client-test)
 if(TARGET robotd)
     set(control_dir "${PROJECT_SOURCE_DIR}/daemons/control")
     add_executable(joint-test "${control_dir}/test_joints.cpp" "${control_dir}/controller.cpp")

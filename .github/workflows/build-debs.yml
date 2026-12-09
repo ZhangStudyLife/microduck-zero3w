@@ -45,6 +45,47 @@ jobs:
           } | sort -zu | xargs -0 -r shellcheck -x
           git ls-files -z '*.py' daemons/cam/camctl daemons/gamepad/gamepadctl daemons/control/robotctl | xargs -0 -r python3 -m py_compile
 
+      - name: Check Python with Ruff
+        run: |
+          python3 -m venv "$RUNNER_TEMP/microduck-lint"
+          "$RUNNER_TEMP/microduck-lint/bin/python" -m pip install --only-binary=:all: --require-hashes -r /dev/stdin <<'RUFF'
+          ruff==0.17.6 --hash=sha256:aa3b08254a732acba246891089a152c47c5733dc36b8ecb76ce8602f8326e5e4
+          RUFF
+          git ls-files -z '*.py' daemons/cam/camctl daemons/gamepad/gamepadctl daemons/control/robotctl |
+            xargs -0 -r "$RUNNER_TEMP/microduck-lint/bin/ruff" check --config ruff.toml
+
+      - name: Check architecture and frontend contracts
+        run: python3 tools/ci/arch-check.py --strict
+
+      - name: Test verification guardrails
+        run: python3 -m unittest discover -s tests -p "test_*.py" -v
+
+  view-e2e:
+    if: github.event_name != 'push' || github.ref_type != 'tag' || contains(github.ref_name, '-rc.')
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.promote_tag != '' && format('refs/tags/{0}', inputs.promote_tag) || '' }}
+
+      - name: Install locked Playwright and Chromium
+        run: |
+          venv="$RUNNER_TEMP/view-e2e"
+          python3.12 -m venv "$venv"
+          "$venv/bin/python" -m pip install --only-binary=:all: --require-hashes -r tools/ci/view-e2e.lock
+          "$venv/bin/python" -m playwright install-deps chromium
+          read -r browser digest source < tools/ci/view-chromium-linux-x64.lock
+          archive="$RUNNER_TEMP/microduck-chromium.zip"
+          curl --fail --silent --show-error --location --retry 2 "$source" --output "$archive"
+          printf '%s  %s\n' "$digest" "$archive" | sha256sum -c -
+          browser_path="$RUNNER_TEMP/microduck-browser"
+          mkdir -p "$browser_path/$browser"
+          unzip -q "$archive" -d "$browser_path/$browser"
+          printf 'PLAYWRIGHT_BROWSERS_PATH=%s\n' "$browser_path" >> "$GITHUB_ENV"
+
+      - name: Exercise the view in headless Chromium
+        run: '"$RUNNER_TEMP/view-e2e/bin/python" tools/ci/view-e2e.py'
+
   packages:
     if: inputs.promote_tag == '' && (github.event_name != 'push' || github.ref_type != 'tag' || contains(github.ref_name, '-rc.'))
     runs-on: ubuntu-24.04-arm
@@ -129,11 +170,21 @@ jobs:
           ctest --test-dir "$build" --output-on-failure --no-tests=error
           gcovr --root . "$build" \
             --filter 'libs/(s288|at32_imu|speech)/' --filter 'libs/ipc/include/' \
-            --filter 'daemons/(cam/src/settings.hpp|gamepad/src/controls.hpp|voice/src/ipc.cpp)' \
+            --filter 'daemons/(cam/src/settings.hpp|gamepad/src/controls.hpp|voice/src/(audio_fe\.hpp|voice_logic\.hpp|ipc\.cpp))' \
             --filter 'daemons/control/(joints.hpp|controller.cpp)' \
             --output /tmp/core-coverage.txt
           cat /tmp/core-coverage.txt
           { echo '### Core line coverage'; echo '~~~text'; cat /tmp/core-coverage.txt; echo '~~~'; } >> "$GITHUB_STEP_SUMMARY"
+
+          status=0
+          gcovr --root . "$build" \
+            --filter 'libs/ipc/include/' \
+            --filter 'libs/speech/src/(audio_queue|base64|json_strings)\.hpp$' \
+            --filter 'daemons/(cam/src/settings\.hpp|gamepad/src/controls\.hpp|voice/src/(audio_fe\.hpp|voice_logic\.hpp|ipc\.cpp)|control/(joints\.hpp|controller\.cpp))$' \
+            --fail-under-line 75 --output /tmp/core-ratchet.txt || status=$?
+          cat /tmp/core-ratchet.txt
+          { echo '### Host core line coverage (minimum 75%)'; echo '~~~text'; cat /tmp/core-ratchet.txt; echo '~~~'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
 
       - name: Build native Debian packages
         run: |
@@ -205,9 +256,10 @@ jobs:
           if-no-files-found: error
 
   prepare-apt:
-    needs: [lint, install-test]
+    needs: [lint, view-e2e, install-test]
     if: >-
-      !cancelled() && ((github.event_name == 'workflow_dispatch' && inputs.promote_tag != '') ||
+      !cancelled() && needs.view-e2e.result == 'success' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.promote_tag != '') ||
       (github.event_name == 'push' && github.ref_type == 'tag' && contains(github.ref_name, '-rc.') &&
        needs.lint.result == 'success' && needs.install-test.result == 'success'))
     runs-on: ubuntu-24.04
