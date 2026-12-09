@@ -21,6 +21,7 @@ tar --numeric-owner --xattrs --xattrs-include='*' --acls -xJpf "$rootfs" -C "$wo
 install -d "$work/root/etc/apt/keyrings"
 gpg --batch --export > "$work/root/etc/apt/keyrings/microduck.gpg"
 echo 'deb [signed-by=/etc/apt/keyrings/microduck.gpg] copy:/mnt/microduck-debs ./' > "$work/root/etc/apt/sources.list.d/microduck.list"
+install -m 0644 tests/imu_ota.py "$work/root/var/tmp/imu_ota.py"
 install -m 0644 tools/ci/daemon-test.py "$work/root/var/tmp/microduck-daemon-test.py"
 systemd-nspawn -q --console=pipe --register=no -D "$work/root" --bind="$work/repo:/mnt/microduck-debs" \
     --setenv=DEBIAN_FRONTEND=noninteractive /bin/bash -se -- "$new" "$old" <<'TEST'
@@ -31,7 +32,7 @@ apt-get update --error-on=any
 # A PR built from an unchanged changelog can sort below the stable release.
 printf 'Package: src:microduck\nPin: version %s\nPin-Priority: 1001\n' "$new" > /tmp/microduck-ci.pref
 apt-get -o Dir::Etc::preferences=/tmp/microduck-ci.pref install -y --no-install-recommends \
-    "microduck-zero3w-full=$new" "libmicroduck-dev=$new" microduck-speech-runtime-dev
+    "microduck-zero3w-full=$new" "libmicroduck-dev=$new" microduck-speech-runtime-dev microduck-asr-default
 test "$(systemctl --root=/ get-default)" = multi-user.target
 overlay=/boot/dtbo/rk3568-uart3-m0.dtbo
 custom=/boot/dtbo/microduck-audio.dtbo
@@ -94,6 +95,9 @@ PYTHONPYCACHEPREFIX=/tmp/microduck-pycache python3 -m py_compile /usr/bin/microd
 gamepadctl --help | grep -Fq 'microduck-gamepad'
 runuser -u microduck -- python3 -c 'import runpy; assert runpy.run_path("/usr/bin/microduck-selftest")["apt_source"]()'
 test "$(microduck-asr-model | wc -l)" -eq 6
+microduck-asr-model cpu-zipformer-small | grep -Fq 'cpu-zipformer-small: verified 4 installed files'
+test -f /usr/share/microduck/models/voice/sherpa_zhen/encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx
+test ! -e /usr/share/microduck/models/voice/sherpa_en
 for cmd in gamepadctl camctl fridayctl robotctl microduck-selftest microduck-asr-model \
     s288ctl at32-imuctl micctl speakerctl doubao-asrctl asrctl; do
     comp=/usr/share/bash-completion/completions/$cmd
@@ -121,6 +125,9 @@ bash -c '
     check_comp robotctl right_ankle robotctl joint status right_a
     check_comp microduck-selftest --offline microduck-selftest --o
     check_comp microduck-asr-model cpu-paraformer microduck-asr-model cpu-p
+    check_comp microduck-asr-model --mirror microduck-asr-model --m
+    check_comp at32-imuctl firmware at32-imuctl firm
+    check_comp at32-imuctl flash at32-imuctl fla
     check_comp at32-imuctl euler at32-imuctl set data = eu
 '
 test -r /etc/microduck/secrets.env.example

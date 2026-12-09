@@ -147,7 +147,7 @@ def check_shared(source, stable):
 
 def reuse_published(current, previous, url, key):
     # A fixed-version runtime or model can first appear in an earlier RC.
-    vendor = {p for pattern in ("microduck-speech-runtime*.deb", "microduck-voice-models_*.deb")
+    vendor = {p for pattern in ("microduck-speech-runtime*.deb", "microduck-voice-models_*.deb", "microduck-asr-default_*.deb")
               for p in current.glob(pattern)}
     missing = []
     for deb in vendor:

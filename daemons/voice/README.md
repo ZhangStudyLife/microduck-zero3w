@@ -1,64 +1,62 @@
-# MicroDuck `friday` — 端侧低功耗语音唤醒 + 零丢字云端流式 ASR 网关
+# 语音服务（`microduck-voice` / `friday`）
 
-专为 **Radxa Zero 3W（RK3566 1 GB RAM + 单颗 DMM-4026 数字 MEMS 麦）** 设计的极简 C++17 语音网关守护进程（`fridayd`）与控制客户端（`fridayctl`）。
+运行在 Zero 3W 上的语音守护进程 `fridayd`（配客户端 `fridayctl`），负责两件事：
 
-## 安装与运行
+1. **本地低功耗语音唤醒**：常驻监听麦克风，没叫醒不联网不花钱。
+2. **唤醒后语音识别**：默认内置轻量中英双语离线流式识别模型（`cpu-zipformer-small`），开机断网即可使用；也可配置豆包/阿里云等云端流式 ASR，或按需下载其他本地离线识别模型切换与做 A/B 对比。
 
-安装 microduck-voice、语音运行库和模型包后，systemd 以 microduck 身份运行 fridayd live。默认启动参数位于 /etc/microduck/voice.conf。管理员可在权限为 0600 的 /etc/microduck/secrets.env 中设置 DOUBAO_API_KEY。修改环境文件后重启 microduck-voice。
+## 配置与启动
 
-## 三套实测启动参数
+装完软件后 `microduck-voice.service` 默认开机自启，默认配置在 `/etc/microduck/voice.conf`（默认用 `sherpa-zhen-c16-int8` 中英双语唤醒 + `cpu-zipformer-small` 本地离线识别）。
 
-下列命令用于前台比较。先停止服务，在有硬件权限的账户中运行，并用 --config /dev/null 显式跳过持久化参数。前台进程从自己的环境读取密钥。
+- **配置豆包云端密钥**：参考 `/etc/microduck/secrets.env.example` 创建 `/etc/microduck/secrets.env`（属主 `root:root`，权限 `0600`），写入 `DOUBAO_API_KEY=...`，改完重启服务：
+  ```sh
+  sudo systemctl restart microduck-voice
+  ```
+- **安装更多离线识别模型（可选）**：运行 `microduck-asr-model` 查看可选列表，按需执行 `sudo microduck-asr-model <模型名>`（默认优先从国内 `hf-mirror.com` 单文件直拉，支持 `--mirror`、`--url`、`--from` 及 `/etc/microduck/asr-mirrors.conf` 覆盖镜像），之后可以在网页调试台的“语音”页直接切换。
 
-### 方案 A（推荐主力：纯英文 `Hey, Friday` 总冠军）
-实测 **30/30（100% 全难度含 -30 dB 轻声）+ 0 误触**，常驻内存 ~55 MB，单核 CPU ~23%：
+## 常用命令（`fridayctl`）
 
-```bash
-# 极速省钱模式（本地 0 误触，300ms Pre-roll 连说不丢字）
+```sh
+fridayctl watch                      # 实时看状态切换、连接耗时和识别字幕（NDJSON）
+fridayctl status                     # 看当前状态、唤醒计数和内存占用
+fridayctl wake                       # 手动触发一次唤醒进入识别
+fridayctl stop                       # 立刻结束本次识别，回到待机
+fridayctl quit                       # 让 fridayd 正常退出
+journalctl -u microduck-voice -f     # 实时看服务日志
+```
+
+## 三套实测好用的唤醒方案
+
+如果想在终端前台试不同参数对比效果，先 `sudo systemctl stop microduck-voice`，再用有麦克风权限的账号跑下面命令（加 `--config /dev/null` 跳过配置文件；前台运行时密钥从当前环境变量读）：
+
+**1. 英文主力（推荐，`Hey, Friday`）**——最稳、0 误触，内存约 55 MB，单核 CPU 约 23%：
+
+```sh
+# 省钱直通模式（本地已 0 误触，300ms 预卷）
 /usr/libexec/microduck/fridayd live sherpa-en-int8 --agc 1 --gain 16 --thresh 0.25 --boost 1.5 --threads 1 --verify 0 --hot 6000 --config /dev/null
 
-# 嘈杂客厅双保险模式（开启豆包云端二次校验 + 2000ms Pre-roll）
+# 嘈杂环境双保险（开云端二次确认 + 2000ms 预卷）
 /usr/libexec/microduck/fridayd live sherpa-en-int8 --agc 1 --gain 16 --thresh 0.25 --boost 1.5 --threads 1 --verify 1 --preroll 2000 --hot 6000 --config /dev/null
 ```
 
-### 方案 B（中英双语主力：同时支持 `Hey, Friday` + `天猫精灵`）
-实测英文 **28/30 + 中文 `天猫精灵` 1/1 + 0 误触**，内存 ~55 MB，单核 CPU ~23%：
+**2. 中英双语（`Hey, Friday` + `天猫精灵`）**——内存约 55 MB，单核 CPU 约 23%：
 
-```bash
+```sh
 /usr/libexec/microduck/fridayd live sherpa-zhen-c16-int8 --agc 1 --gain 16 --thresh 0.20 --boost 1.5 --threads 1 --verify 0 --hot 6000 --config /dev/null
 ```
 
-### 方案 C（极轻内存 + 极速触发：128 KB Causal TCN + 云端二次校验）
-常驻内存仅 **~29 MB**，触发比 Zipformer 早 ~200 ms，需开启 `--verify 1` 靠豆包云端二审静默拦截误触：
+**3. 极省内存（`tcn-friday`）**——内存仅约 29 MB，触发最快，但容易误触，必须开 `--verify 1` 靠云端静默拦截：
 
-```bash
+```sh
 /usr/libexec/microduck/fridayd live tcn-friday --agc 0 --gain 16 --thresh 0.80 --cons 3 --threads 1 --verify 1 --preroll 1600 --hot 6000 --config /dev/null
 ```
 
----
+> 详细的模型横评、参数调优和实测数据见 [板端评测记录](BENCHMARK_REPORT.md)。构建说明见 [架构与构建文档](../../docs/architecture.md)。
 
-## 3. 另开终端实时监控与控制 (`fridayctl`)
+## 自定义唤醒词
 
-```bash
+不用重新训练模型，直接改词表文件然后重启 `microduck-voice` 即可：
 
-fridayctl watch     # 实时订阅 NDJSON 事件流（含状态切换、connect_ms、ttft_ms、实时字幕）
-fridayctl status    # 查询当前状态、唤醒/拦截计数与峰值内存
-fridayctl wake      # 手动强制唤醒进入云端识别
-fridayctl stop      # 立即挂断当前识别回 IDLE 省钱待机
-fridayctl quit      # 优雅退出 fridayd
-```
-
-状态中的 primary_dropped_frames 和 secondary_dropped_frames 分别累计两路本地 ASR 因积压丢弃的 16 kHz 采样数。每路云端最多保留 15 秒尚未发完的音频，超限时终止该路会话。对比引擎中断时主识别继续。
-
----
-
-## 4. 自定义修改唤醒词（零训练）
-
-* 英文模型：编辑 `/usr/share/microduck/models/voice/sherpa_en/keywords.txt`（使用 `/usr/share/microduck/models/voice/sherpa_en/tokens.txt` 中的 BPE 单元）。
-* 双语模型：编辑 `/usr/share/microduck/models/voice/sherpa_zhen/keywords.txt`（英文按 ARPAbet 音素、中文按带声调声母/韵母拼音，如 `t iān m āo j īng l íng @天猫精灵`）。
-
----
-
-## 构建与服务日志
-
-见 [主项目构建说明](../../docs/architecture.md)。使用 `journalctl -u microduck-voice -f` 查看运行日志。
+- **英文模型**：改 `/usr/share/microduck/models/voice/sherpa_en/keywords.txt`（按同目录 `tokens.txt` 里的 BPE 单元拼）。
+- **双语模型**：改 `/usr/share/microduck/models/voice/sherpa_zhen/keywords.txt`（英文写 ARPAbet 音素，中文写带声调拼音，例如 `t iān m āo j īng l íng @天猫精灵`）。

@@ -55,6 +55,7 @@ Description: Bluetooth gamepad state and vibration service
 Package: microduck-voice
 Architecture: arm64
 Depends: ${misc:Depends}, ${shlibs:Depends}, microduck-bsp-zero3w (= ${binary:Version}), microduck-voice-models, ca-certificates
+Recommends: microduck-asr-default
 Description: Wake-word and speech recognition gateway
  Part of the MicroDuck robot software for Debian Bookworm on RK3566.
 

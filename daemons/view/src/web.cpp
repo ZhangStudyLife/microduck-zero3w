@@ -1,3 +1,4 @@
+#include <microduck/at32_imu.hpp>
 #include <microduck/ipc/paths.hpp>
 #include <microduck/ipc/unix_address.hpp>
 #include "cam_stream.hpp"
@@ -158,8 +159,8 @@ std::string gamepad_json(std::string_view wire) {
 
 class Feed {
 public:
-    Feed(event_base* base, const char* path, bool pad)
-        : base_(base), path_(path), pad_(pad), buffer_(evbuffer_new()),
+    Feed(event_base* base, const char* path, bool pad, std::chrono::milliseconds interval)
+        : base_(base), path_(path), pad_(pad), interval_(interval), buffer_(evbuffer_new()),
           tick_(event_new(base, -1, EV_PERSIST, [](evutil_socket_t, short, void* arg) {
               static_cast<Feed*>(arg)->tick();
           }, this)) {}
@@ -187,7 +188,8 @@ public:
             event_add(tick_, &tick_interval);
             open_source();
         }
-        send_event(req, latest_.empty() ? unavailable : std::string_view(latest_));
+        if (!latest_.empty()) send_event(req, latest_);
+        else if (fd_ < 0) send_event(req, unavailable);
     }
 
 private:
@@ -259,12 +261,12 @@ private:
                 };
                 const bool edge = controls != controls_;
                 controls_ = controls;
-                const bool due = advance_period(15ms);
+                const bool due = advance_period(interval_);
                 if (edge || due) {
                     // Forward full 50 Hz stream and immediate digital edges without coalescing drops.
                     publish(gamepad_json(wire));
                 }
-            } else if (advance_period(40ms)) {
+            } else if (advance_period(interval_)) {
                 publish(wire);
             }
         }
@@ -300,6 +302,7 @@ private:
     event_base* base_;
     const char* path_;
     bool pad_;
+    std::chrono::milliseconds interval_;
     evbuffer* buffer_;
     event* tick_;
     event* read_ = nullptr;
@@ -360,7 +363,7 @@ std::string encode(std::string_view module, std::string_view action, json_object
         return command;
     }
     if (module == "imu") {
-        if (action == "debug" || action == "params" || action == "scan") return std::string(action);
+        if (action == "firmware" || action == "debug" || action == "params" || action == "scan") return std::string(action);
         if (action == "set") {
             const int baud = integer(body, "baud"), rate = integer(body, "rate"), mask = integer(body, "mask");
             constexpr int rates[] = {10, 25, 50, 100, 200, 250, 500, 1000};
@@ -770,8 +773,8 @@ private:
 class App {
 public:
     explicit App(event_base* base)
-        : gamepad_(base, GAMEPAD_STATE_SOCK, true), imu_(base, IMU_STATE_SOCK, false),
-          cam_(base, CAM_STATE_SOCK, false), gamepad_control_(base, GAMEPAD_CONTROL_SOCK, true),
+        : gamepad_(base, GAMEPAD_STATE_SOCK, true, 15ms), imu_(base, IMU_STATE_SOCK, false, 10ms),
+          cam_(base, CAM_STATE_SOCK, false, 40ms), gamepad_control_(base, GAMEPAD_CONTROL_SOCK, true),
           imu_control_(base, IMU_CONTROL_SOCK, false), cam_control_(base, CAM_CONTROL_SOCK, false),
           cam_stream_(base), cam_webrtc_(base, cam_stream_), voice_(base, VOICE_SOCK) {
         cam_stream_.set_webrtc(&cam_webrtc_);
@@ -820,6 +823,18 @@ private:
         }
         const char* content_type = evhttp_find_header(evhttp_request_get_input_headers(req), "Content-Type");
         const std::string_view mime = content_type ? content_type : "";
+        if (module == "imu" && action == "flash") {
+            if (mime != "application/octet-stream")
+                return respond(req, 415, R"({"ok":false,"error":"arguments"})");
+            auto* input = evhttp_request_get_input_buffer(req);
+            const auto size = evbuffer_get_length(input);
+            if (size <= 12 || size > at32_package_limit)
+                return respond(req, 400, R"({"ok":false,"error":"package"})");
+            std::string packet("flash ");
+            packet.resize(6 + size);
+            evbuffer_copyout(input, packet.data() + 6, size);
+            return port.send(req, packet, true);
+        }
         if (mime != "application/json" && mime.substr(0, 17) != "application/json;") {
             respond(req, 415, R"({"ok":false,"error":"arguments"})");
             return;

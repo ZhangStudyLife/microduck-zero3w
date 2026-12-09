@@ -1,6 +1,7 @@
 {
   "cpu-paraformer": {
     "archive": "sherpa-onnx-streaming-paraformer-bilingual-zh-en.tar.bz2",
+    "hf_repo": "csukuangfj/sherpa-onnx-streaming-paraformer-bilingual-zh-en",
     "files": {
       "decoder.onnx": [
         "decoder.int8.onnx",
@@ -18,6 +19,7 @@
   },
   "cpu-zipformer": {
     "archive": "sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20.tar.bz2",
+    "hf_repo": "csukuangfj/sherpa-onnx-streaming-zipformer-bilingual-zh-en-2023-02-20",
     "files": {
       "decoder.onnx": [
         "decoder-epoch-99-avg-1.int8.onnx",
@@ -81,6 +83,7 @@
   },
   "vad-paraformer": {
     "archive": "sherpa-onnx-paraformer-zh-small-2024-03-09.tar.bz2",
+    "hf_repo": "csukuangfj/sherpa-onnx-paraformer-zh-small-2024-03-09",
     "files": {
       "model.onnx": [
         "model.int8.onnx",
@@ -94,6 +97,7 @@
   },
   "vad-sensevoice": {
     "archive": "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2",
+    "hf_repo": "csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09",
     "files": {
       "model.onnx": [
         "model.int8.onnx",

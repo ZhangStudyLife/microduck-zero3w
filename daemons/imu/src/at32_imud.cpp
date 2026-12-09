@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <future>
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -118,6 +120,11 @@ std::string result_json(int result, bool changes_device = false) {
            (changes_device ? "true}" : "false}");
 }
 
+struct FlashResult {
+    const char* stage;
+    int result, host_errno;
+};
+
 class ImuService {
 public:
     explicit ImuService(const char* device) : device_(device) {}
@@ -129,6 +136,9 @@ private:
     void refresh();
     void publish();
     void control();
+    void observe();
+    std::string start_flash(const std::string& packet);
+    void finish_flash();
     std::string execute(const std::string& command);
 
     const char* device_;
@@ -142,6 +152,11 @@ private:
     std::string metadata_ = "null";
     Clock::time_point last_frame_{}, next_scan_{}, next_query_{};
     bool online_ = false, scanning_ = false, confirmation_pending_ = false;
+    unsigned flash_total_ = 0;
+    std::atomic<unsigned> flash_written_{0};
+    FlashResult flash_result_{"idle", 0, 0};
+    // Destroy the future before any state used by its worker.
+    std::future<FlashResult> flash_job_;
 };
 
 void ImuService::on_frame(const At32ImuState& state, const Byte* wire, std::size_t size) {
@@ -191,7 +206,10 @@ void ImuService::publish() {
         << ",\"valid\":" << (online_ && sample_.valid() && age >= 0 && age <= 200 ? "true" : "false")
         << ",\"age_ms\":" << age << ",\"seq\":" << sample_.seq << ",\"time_us\":" << sample_.time_us
         << ",\"flags\":" << unsigned(sample_.flags) << ",\"mask\":" << unsigned(sample_.mask)
-        << ",\"status\":" << metadata_;
+        << ",\"status\":" << metadata_
+        << ",\"flash\":{\"stage\":\"" << flash_result_.stage << "\",\"written\":" << flash_written_.load()
+        << ",\"total\":" << flash_total_ << ",\"result\":" << flash_result_.result
+        << ",\"errno\":" << flash_result_.host_errno << '}';
     if (sample_.mask & 1) { out << ",\"euler\":"; array_json(out, sample_.euler_deg); }
     if (sample_.mask & 2) { out << ",\"quaternion\":"; array_json(out, sample_.quaternion); }
     if (sample_.mask & 4) { out << ",\"raw\":"; array_json(out, sample_.raw); }
@@ -205,13 +223,56 @@ void ImuService::publish() {
     send_to_subscribers(regular_, json.data(), json.size());
 }
 
+std::string ImuService::start_flash(const std::string& packet) {
+    At32ImuFirmware image;
+    const auto* bytes = reinterpret_cast<const Byte*>(packet.data() + 6);
+    if (!at32_package(bytes, packet.size() - 6, image)) return R"({"ok":false,"error":"package"})";
+    if (imu_.native_handle() < 0 && !imu_.open(device_, 115200)) return result_json(-1);
+
+    const unsigned preferred = status_.config.baud ? status_.config.baud : 2000000;
+    std::vector<Byte> payload(bytes + 12, bytes + 12 + image.size);
+    imu_.observe_frames(nullptr, nullptr);
+    online_ = false;
+    confirmation_pending_ = false;
+    metadata_ = "null";
+    sample_ = {};
+    last_frame_ = {};
+    flash_total_ = image.size;
+    flash_written_ = 0;
+    flash_result_ = {"flashing", 0, 0};
+    flash_job_ = std::async(std::launch::async, [this, image, preferred, payload = std::move(payload)] {
+        const char* stage;
+        const int rc = at32_flash(imu_, preferred, image, payload.data(), stage, [](void* context, unsigned written) {
+            static_cast<ImuService*>(context)->flash_written_ = written;
+        }, this);
+        return FlashResult{stage, rc, rc < 0 ? errno : 0};
+    });
+    return R"({"ok":true})";
+}
+
+void ImuService::finish_flash() {
+    if (flash_job_.valid() && flash_job_.wait_for(0ms) == std::future_status::ready) {
+        flash_result_ = flash_job_.get();
+        observe();
+        next_scan_ = Clock::now();
+    }
+}
+
 std::string ImuService::execute(const std::string& command) {
+    if (flash_job_.valid()) return R"({"ok":false,"error":"busy"})";
+    if (command.compare(0, 6, "flash ") == 0) return start_flash(command);
     if (command == "scan") {
         if (!probe()) return result_json(-1);
         return "{\"ok\":true,\"status\":" + metadata_ + "}";
     }
     if (!online_) return R"({"ok":false,"error":"offline"})";
 
+    if (command == "firmware") {
+        At32ImuFirmware info;
+        const int rc = imu_.firmware(info);
+        if (rc) return result_json(rc);
+        return "{\"ok\":true,\"size\":" + std::to_string(info.size) + ",\"crc32\":" + std::to_string(info.crc) + "}";
+    }
     std::istringstream in(command);
     std::string op, extra;
     in >> op;
@@ -284,7 +345,7 @@ std::string ImuService::execute(const std::string& command) {
 }
 
 void ImuService::control() {
-    char request[96];
+    char request[6 + at32_package_limit];
     sockaddr_un peer{};
     socklen_t peer_length = sizeof(peer);
     const auto size = recvfrom(control_socket_.fd, request, sizeof(request), MSG_DONTWAIT | MSG_TRUNC,
@@ -307,19 +368,23 @@ void ImuService::control() {
     }
 }
 
-void ImuService::run() {
+void ImuService::observe() {
     imu_.observe_frames([](void* context, const At32ImuState& state, const Byte* data, std::size_t size) {
         static_cast<ImuService*>(context)->on_frame(state, data, size);
     }, this);
+}
+void ImuService::run() {
+    observe();
     auto next_cycle = Clock::now();
     std::vector<pollfd> fds;
     fds.reserve(36);
 
     while (true) {
+        finish_flash();
         fds.assign({
             {state_socket_.fd, POLLIN, 0}, {fast_socket_.fd, POLLIN, 0},
             {control_socket_.fd, POLLIN, 0},
-            {fast_.empty() ? -1 : imu_.native_handle(), POLLIN, 0}
+            {fast_.empty() || flash_job_.valid() ? -1 : imu_.native_handle(), POLLIN, 0}
         });
         for (int fd : regular_) fds.push_back({fd, POLLIN, 0});
         for (int fd : fast_) fds.push_back({fd, POLLIN, 0});
@@ -359,13 +424,13 @@ void ImuService::run() {
             sample_ = {};
             metadata_ = "null";
         }
-        if (!online_ && !confirmation_pending_ && now >= next_scan_) probe();
+        if (!flash_job_.valid() && !online_ && !confirmation_pending_ && now >= next_scan_) probe();
         if (online_ && !regular_.empty() && now >= next_query_) refresh();
         now = Clock::now();
         if (now >= next_cycle) {
             if (!regular_.empty()) publish();
-            next_cycle += 20ms;
-            if (next_cycle <= now) next_cycle = now + 20ms;
+            next_cycle += 10ms;
+            if (next_cycle <= now) next_cycle = now + 10ms;
         }
     }
 }

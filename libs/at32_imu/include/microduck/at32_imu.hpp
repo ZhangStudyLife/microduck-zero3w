@@ -63,6 +63,17 @@ struct At32ImuTemperature {
 
 enum class At32ImuHeaterAction : std::uint8_t { Stop, Start, Unlock };
 
+struct At32ImuFirmware {
+    std::uint32_t size{}, crc{};
+};
+
+struct At32ImuBootState {
+    At32ImuFirmware staged{}, active{};
+    std::uint32_t next{};
+};
+
+inline constexpr unsigned at32_package_limit = 12 + 56 * 1024;
+
 class At32Imu {
 public:
     At32Imu() = default;
@@ -104,14 +115,25 @@ public:
     int calibration(At32ImuCalParams& params);
     // Saves both the current communication settings and the calibration.
     int save();
+    int firmware(At32ImuFirmware& info);
+    int enter_bootloader();
+    int boot_info(At32ImuBootState& state);
+    int boot_begin(const At32ImuFirmware& image, At32ImuBootState& state);
+    int boot_data(unsigned offset, const std::uint8_t* bytes, unsigned size, At32ImuBootState& state);
+    int boot_finish(At32ImuBootState& state);
+    int boot_run(At32ImuBootState& state);
+    bool set_baud(unsigned baud);
 
 private:
     struct Reply;
-    bool set_baud(unsigned baud);
+    int boot_command(std::uint8_t op, const std::uint8_t* args, unsigned size,
+                     At32ImuBootState& state, int timeout_ms);
     bool receive(std::chrono::steady_clock::time_point deadline, At32ImuState* state, Reply* reply,
                  At32ImuTemperature* temperature = nullptr);
     int command(std::uint8_t op, const std::uint8_t* args, std::size_t args_size,
                 std::uint8_t* data, std::size_t data_size, int timeout_ms = 100);
+    int exchange(std::uint8_t type, std::uint8_t op, const std::uint8_t* args, std::size_t args_size,
+                 std::uint8_t* data, std::size_t data_size, int timeout_ms);
 
     FrameObserver observer_ = nullptr;
     void* observer_context_ = nullptr;
@@ -121,3 +143,11 @@ private:
     std::array<std::uint8_t, 4096 + 265> buffer_{}; // read batch + partial frame
     std::size_t pending_ = 0;
 };
+
+// View of a validated .imu package. The caller owns the bytes throughout the transfer.
+bool at32_package(const std::uint8_t* bytes, std::size_t length, At32ImuFirmware& info);
+using At32FlashProgress = void (*)(void*, unsigned);
+// Uses the already locked port. Success leaves it at the running application's speed.
+// Failure closes it. Only an explicit new invocation initiates another BEGIN.
+int at32_flash(At32Imu& imu, unsigned preferred_baud, const At32ImuFirmware& image,
+               const std::uint8_t* payload, const char*& stage, At32FlashProgress progress, void* context);

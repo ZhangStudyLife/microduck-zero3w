@@ -138,6 +138,44 @@ static void imu_serial() {
     reject_then_recover(19, 1, 0xfd9f); // Extra byte after the group.
     reject_then_recover(6, 0x00, 0x1868);
     reject_then_recover(6, 0x10, 0x0a59);
+
+    // Capture the actual request and echo its sequence into a checksum-valid reply.
+    auto wire_crc = [](const uint8_t* bytes, std::size_t count) {
+        uint16_t crc = 0xffff;
+        while (count--) {
+            crc ^= uint16_t(*bytes++) << 8;
+            for (int bit = 0; bit < 8; ++bit) crc = (crc << 1) ^ ((crc & 0x8000) ? 0x1021 : 0);
+        }
+        return crc;
+    };
+    std::thread peer([&] {
+        for (const uint8_t op : {13, 1}) {
+            std::array<uint8_t, 11> request{};
+            for (std::size_t got = 0; got < request.size();) {
+                const auto n = read(pty.master, request.data() + got, request.size() - got);
+                assert(n > 0);
+                got += n;
+            }
+            const uint8_t type = op == 13 ? 0x10 : 0x20;
+            assert(request[0] == 0xa5 && request[1] == 0x5a && request[2] == type && request[3] == 1);
+            assert(request[8] == op && wire_crc(request.data() + 2, 7) == (request[9] | (request[10] << 8)));
+            std::vector<uint8_t> reply(request.begin(), request.begin() + 9);
+            reply[2]++;
+            reply[3] = op == 13 ? 14 : 26;
+            reply.insert(reply.end(), {0, 0x49, 0x4d, 0x55, 0x32, 64,0,0,0, 42,0,0,0});
+            if (op == 1) reply.insert(reply.end(), {32,0,0,0, 63,0,0,0, 41,0,0,0});
+            const auto crc = wire_crc(reply.data() + 2, reply.size() - 2);
+            reply.push_back(uint8_t(crc));
+            reply.push_back(uint8_t(crc >> 8));
+            assert(write(pty.master, reply.data(), reply.size()) == ssize_t(reply.size()));
+        }
+    });
+    At32ImuFirmware running;
+    assert(imu.firmware(running) == 0 && running.size == 64 && running.crc == 42);
+    At32ImuBootState boot;
+    assert(imu.boot_info(boot) == 0 && boot.staged.size == 64 && boot.staged.crc == 42 &&
+           boot.next == 32 && boot.active.size == 63 && boot.active.crc == 41);
+    peer.join();
 }
 
 static constexpr uint8_t command[20]{0xfe,0xee,0x92,0,0,1,0,0,0,0,0,0,0,0,0,0,0xda,0x77,0x86,0xb1};

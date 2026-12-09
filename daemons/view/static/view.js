@@ -5,7 +5,6 @@ const $ = id => document.getElementById(id);
 // Cache frequently updated DOM nodes once
 const dom = {
   activeLink: $("active-link"),
-  activeAge: $("active-age"),
   padCanvas: $("pad-canvas"),
   padPressed: $("pad-pressed"),
   padPaired: $("pad-paired"),
@@ -41,6 +40,19 @@ const dom = {
   calProgress: $("cal-progress"),
   calNotice: $("cal-notice"),
   calParams: $("cal-params"),
+  firmwareId: $("firmware-id"),
+  firmwareSize: $("firmware-size"),
+  firmwareCrc: $("firmware-crc"),
+  flashDrop: $("flash-drop"),
+  flashFile: $("flash-file"),
+  flashFileName: $("flash-file-name"),
+  flashFileMeta: $("flash-file-meta"),
+  flashPickTag: $("flash-pick-tag"),
+  flashProgressWrap: $("flash-progress-wrap"),
+  flashProgress: $("flash-progress"),
+  flashPct: $("flash-pct"),
+  flashState: $("flash-state"),
+  flashNotice: $("flash-notice"),
   rumbleLeft: $("rumble-left"),
   rumbleRight: $("rumble-right"),
   rumbleLeftOut: $("rumble-left-out"),
@@ -50,6 +62,8 @@ const dom = {
   imuButtons: Array.from(document.querySelectorAll("[data-imu]")),
   calButtons: Array.from(document.querySelectorAll("[data-cal]")),
   maskInputs: Array.from(document.querySelectorAll("[data-mask]")),
+  rawRows: [$("raw-gyro-row"), $("raw-accel-row")],
+  filteredRows: [$("filtered-gyro-row"), $("filtered-accel-row")],
   rawCells: Array.from({ length: 6 }, (_, i) => $("raw-" + i)),
   filteredCells: Array.from({ length: 6 }, (_, i) => $("filtered-" + i))
 };
@@ -59,7 +73,12 @@ const setText = (el, value) => {
   if (el.textContent !== s) el.textContent = s;
 };
 const format = (value, digits = 3) => Number.isFinite(value) ? value.toFixed(digits) : "—";
-const ms = value => Number.isFinite(value) && value >= 0 ? Math.round(value) + " ms" : "— ms";
+const formatSigned = (value, digits = 3) => {
+  if (!Number.isFinite(value)) return "—";
+  const eps = 0.5 * Math.pow(10, -digits);
+  const clean = Math.abs(value) < eps ? 0 : value;
+  return (clean < 0 ? "" : "+") + clean.toFixed(digits);
+};
 
 const padKeys = ["A", "B", "X", "Y", "LB", "RB", "VIEW", "MENU", "L3", "R3", "LOGO"];
 const allPadInputs = [...padKeys, "UP", "DOWN", "LEFT", "RIGHT"];
@@ -95,11 +114,14 @@ const padSize = { w: 0, h: 0 };
 
 // IMU live & smoothed animation state
 let imuState = { online: false };
+let imuReady = false;
 let imuTargetQ = null;
 let imuDisplayQ = null;
 let imuRaf = 0;
 let imuLastTs = 0;
 const imuSize = { w: 0, h: 0 };
+let selectedFlashFile = null;
+let lastFlashKey = "";
 
 let configKey = "";
 let configDirty = false;
@@ -108,10 +130,9 @@ const tabs = ["gamepad", "imu", "cam", "voice"];
 const hashTab = () => tabs.includes(location.hash.slice(1)) ? location.hash.slice(1) : "gamepad";
 const busy = { gamepad: false, imu: false, cam: false, voice: false };
 
-function setHeaderStatus(name, online, ageMs) {
+function setHeaderStatus(name, online) {
   dom.activeLink.classList.toggle("live", online);
   setText(dom.activeLink.lastElementChild, name);
-  setText(dom.activeAge, typeof ageMs === "string" ? ageMs : ms(ageMs));
 }
 
 function notify(el, message, error = false) {
@@ -233,7 +254,7 @@ function imuFrame(now) {
 }
 
 function scheduleImuDraw() {
-  if (moduleName !== "imu" || document.hidden || imuRaf) return;
+  if (moduleName !== "imu" || document.hidden || imuRaf || !imuReady) return;
   imuRaf = requestAnimationFrame(imuFrame);
 }
 
@@ -310,15 +331,82 @@ function updateCalibration(status) {
   if (dom.calProgress.value !== pct) dom.calProgress.value = pct;
 }
 
+const validFlashFile = file => !!file && file.size > 12 && file.size <= 57356;
+
+function setFirmwareInfo(info) {
+  const loaded = !!info;
+  dom.firmwareId.classList.toggle("loaded", loaded);
+  setText(dom.firmwareSize, loaded ? info.size + " B" : "—");
+  setText(dom.firmwareCrc, loaded ? info.crc32.toString(16).padStart(8, "0") : "—");
+}
+
+function setFlashFile(file) {
+  selectedFlashFile = file || null;
+  const has = !!selectedFlashFile;
+  const valid = validFlashFile(selectedFlashFile);
+  dom.flashDrop.classList.toggle("has-file", has && valid);
+  dom.flashDrop.classList.toggle("invalid", has && !valid);
+  if (!has) {
+    setText(dom.flashFileName, "选择 .imu 固件包");
+    setText(dom.flashFileMeta, "点击或拖拽至此 · ≤ 56 KB");
+    setText(dom.flashPickTag, "选择");
+  } else {
+    setText(dom.flashFileName, selectedFlashFile.name);
+    setText(dom.flashFileMeta, `${selectedFlashFile.size} B${valid ? "" : " · 大小无效"}`);
+    setText(dom.flashPickTag, "更换");
+    notify(dom.flashNotice, valid ? "" : "升级包大小无效", !valid);
+  }
+  setControls();
+}
+
 function renderImu(packet) {
   imuState = packet;
+  imuReady = true;
+  const flash = packet.flash;
+  const flashKey = flash ? `${flash.stage}|${flash.result}|${flash.errno}` : "";
+  if (flashKey !== lastFlashKey) {
+    lastFlashKey = flashKey;
+    if (flash?.stage && flash.stage !== "idle") notify(dom.flashNotice, "");
+  }
+  let message = "";
+  let flashStateKind = "";
+  let flashPct = 0;
+  let flashPctText = "";
+  if (flash?.stage === "flashing") {
+    setFirmwareInfo(null);
+    flashStateKind = "active";
+    flashPct = flash.total > 0 ? Math.min(100, Math.round(100 * flash.written / flash.total)) : 0;
+    flashPctText = flash.total > 0 ? flashPct + "%" : "";
+    message = `升级中 · ${flash.written} / ${flash.total} B`;
+  } else if (flash?.stage === "verified") {
+    flashStateKind = "ok";
+    flashPct = 100;
+    flashPctText = "100%";
+    message = "升级完成，运行固件已核对";
+  } else if (flash?.result) {
+    flashStateKind = "error";
+    flashPct = flash.total > 0 ? Math.min(100, Math.round(100 * flash.written / flash.total)) : 0;
+    if (flash.result === 8) message = "旧固件需先通过 SWD 安装 Bootloader";
+    else if (flash.errno === 110) message = `${flash.stage} 应答超时，可重新提交同一升级包`;
+    else message = `${flash.stage} 失败 · ${flash.result > 0 ? "MCU " + flash.result : "errno " + flash.errno}`;
+  }
+  dom.flashProgressWrap.hidden = !message;
+  if (message) {
+    dom.flashProgressWrap.dataset.state = flashStateKind;
+    setText(dom.flashState, message);
+    setText(dom.flashPct, flashPctText);
+    const showBar = flashStateKind !== "error" || flashPct > 0;
+    dom.flashProgress.hidden = !showBar;
+    if (showBar && dom.flashProgress.value !== flashPct) dom.flashProgress.value = flashPct;
+  }
   const fresh = packet.online && packet.age_ms >= 0 && packet.age_ms <= 200;
   const q = fresh && packet.valid ? scenes.toQuaternion(packet) : null;
   imuTargetQ = q;
   scheduleImuDraw();
 
   let note = "";
-  if (packet.pending) note = "配置待确认，请扫描";
+  if (flash?.stage === "flashing") note = "固件升级中";
+  else if (packet.pending) note = "配置待确认，请扫描";
   else if (!packet.online) note = "等待连接";
   else if (!fresh) note = "数据超时";
   else if (packet.sensor_error || (packet.flags & 32)) note = "传感器异常";
@@ -326,7 +414,8 @@ function renderImu(packet) {
   else if (!packet.valid) note = "姿态无效";
   else if (!q) note = "未启用姿态输出";
 
-  const statusText = !packet.online ? (packet.pending ? "待确认" : "离线") :
+  const statusText = flash?.stage === "flashing" ? "升级中" :
+    !packet.online ? (packet.pending ? "待确认" : "离线") :
     !fresh ? "超时" : packet.valid ? "在线" : "姿态无效";
   setHeaderStatus(statusText, !!(fresh && packet.valid), packet.age_ms);
 
@@ -334,14 +423,18 @@ function renderImu(packet) {
   if (note) setText(dom.poseNote, note);
 
   const angles = q ? scenes.euler(packet, q) : null;
-  setText(dom.roll, format(angles?.[0], 2));
-  setText(dom.pitch, format(angles?.[1], 2));
-  setText(dom.yaw, format(angles?.[2], 2));
+  setText(dom.roll, formatSigned(angles?.[0], 2));
+  setText(dom.pitch, formatSigned(angles?.[1], 2));
+  setText(dom.yaw, formatSigned(angles?.[2], 2));
   setText(dom.imuSeq, fresh && packet.mask ? "# " + packet.seq : "# —");
 
+  const hasRaw = !!(fresh && packet.raw);
+  const hasFiltered = !!(fresh && packet.filtered);
+  for (const row of dom.rawRows) row.classList.toggle("dimmed", !hasRaw);
+  for (const row of dom.filteredRows) row.classList.toggle("dimmed", !hasFiltered);
   for (let i = 0; i < 6; i++) {
-    setText(dom.rawCells[i], format(fresh ? packet.raw?.[i] : undefined));
-    setText(dom.filteredCells[i], format(fresh ? packet.filtered?.[i] : undefined));
+    setText(dom.rawCells[i], formatSigned(hasRaw ? packet.raw[i] : undefined, 3));
+    setText(dom.filteredCells[i], formatSigned(hasFiltered ? packet.filtered[i] : undefined, 3));
   }
 
   const s = packet.status;
@@ -361,15 +454,19 @@ function renderImu(packet) {
 function setControls() {
   $("cam-apply").disabled = $("cam-save").disabled = busy.cam || !camState.presets;
   const s = imuState.status;
-  const sig = `${busy.gamepad}|${gamepadState.online}|${busy.imu}|${imuState.online}|${s?.cal_mode}|${s?.cal_state}|${s?.poses}`;
+  const flashReady = validFlashFile(selectedFlashFile);
+  const sig = `${busy.gamepad}|${gamepadState.online}|${busy.imu}|${imuState.flash?.stage}|${imuState.online}|${flashReady}|${s?.cal_mode}|${s?.cal_state}|${s?.poses}`;
   if (sig === lastControlSig) return;
   lastControlSig = sig;
 
   const padDisabled = busy.gamepad || !gamepadState.online;
   for (const btn of dom.rumbleButtons) btn.disabled = padDisabled;
 
-  for (const btn of dom.imuButtons)
-    btn.disabled = busy.imu || (btn.dataset.imu !== "scan" && !imuState.online);
+  for (const btn of dom.imuButtons) {
+    const action = btn.dataset.imu;
+    btn.disabled = busy.imu || imuState.flash?.stage === "flashing" ||
+      (action === "flash" ? !flashReady : (action !== "scan" && !imuState.online));
+  }
 
   const phase = s?.cal_state;
   const working = phase >= 1 && phase <= 4;
@@ -389,13 +486,15 @@ async function command(module, action, body, noticeEl, success) {
   try {
     const response = await fetch("/api/" + module + "/" + action, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body)
+      headers: { "Content-Type": body instanceof File ? "application/octet-stream" : "application/json" },
+      body: body instanceof File ? body : JSON.stringify(body)
     });
     const result = await response.json();
     if (!result.ok) {
       let error = result.result ? (mcuErrors[result.result] || "错误 " + result.result) :
         (errors[result.error] || result.error);
+      if (action === "firmware" && result.result === 8) error = "旧固件需先通过 SWD 安装 Bootloader";
+      if (result.error === "package") error = "升级包长度、板型或 CRC32 错误";
       if (result.uncertain) error += "（状态待确认）";
       notify(noticeEl, error, true);
       return null;
@@ -693,19 +792,19 @@ const ASR_META = [
 ];
 
 const VOICE_DEFAULT_CFG = {
-  kws_engine: "sherpa-en-int8",
-  thresh: 0.25,
+  kws_engine: "sherpa-zhen-c16-int8",
+  thresh: 0.20,
   boost: 1.5,
   cons: 3,
   cooldown_ms: 1200,
   threads: 1,
   agc: true,
   gain: 16,
-  verify: true,
+  verify: false,
   ding: true,
   preroll: 2000,
   hot: 6000,
-  asr_primary: "doubao-2.0",
+  asr_primary: "cpu-zipformer-small",
   asr_secondary: "",
   asr_threads: 2
 };
@@ -713,7 +812,7 @@ const VOICE_DEFAULT_CFG = {
 const VOICE_PRESETS = {
   cloud: {
     name: "主力·豆包",
-    patch: { kws_engine: "sherpa-en-int8", thresh: 0.25, boost: 1.5, threads: 1, asr_primary: "doubao-2.0", asr_secondary: "", verify: false, agc: true, gain: 16, hot: 6000 }
+    patch: { kws_engine: "sherpa-zhen-c16-int8", thresh: 0.20, boost: 1.5, threads: 1, asr_primary: "doubao-2.0", asr_secondary: "", verify: false, agc: true, gain: 16, hot: 6000 }
   },
   local: {
     name: "纯本地离线",
@@ -721,7 +820,7 @@ const VOICE_PRESETS = {
   },
   ab: {
     name: "云端 vs 本地",
-    patch: { kws_engine: "sherpa-en-int8", thresh: 0.25, boost: 1.5, threads: 1, asr_primary: "doubao-2.0", asr_secondary: "cpu-zipformer-small", asr_threads: 2, verify: false, agc: true, gain: 16, hot: 6000 }
+    patch: { kws_engine: "sherpa-zhen-c16-int8", thresh: 0.20, boost: 1.5, threads: 1, asr_primary: "doubao-2.0", asr_secondary: "cpu-zipformer-small", asr_threads: 2, verify: false, agc: true, gain: 16, hot: 6000 }
   }
 };
 
@@ -748,8 +847,8 @@ const voiceLiveSession = {
   active: false
 };
 const voiceSlotLoad = {
-  kws: { state: "ready", backend: "sherpa-en-int8", elapsed_ms: 0, load_ms: 0, error: "" },
-  primary: { state: "ready", backend: "doubao-2.0", elapsed_ms: 0, load_ms: 0, error: "" },
+  kws: { state: "ready", backend: "sherpa-zhen-c16-int8", elapsed_ms: 0, load_ms: 0, error: "" },
+  primary: { state: "ready", backend: "cpu-zipformer-small", elapsed_ms: 0, load_ms: 0, error: "" },
   secondary: { state: "idle", backend: "", elapsed_ms: 0, load_ms: -1, error: "" }
 };
 const voiceStateLabels = {
@@ -1537,12 +1636,15 @@ function startStream() {
     if (events === stream) render({ online: false, state: "unavailable" });
   };
   watchdog = setInterval(() => {
-    const limit = (module === "cam" || module === "voice") ? 1500 : 350;
+    const limit = module === "gamepad" ? 350 : 1500;
     if (performance.now() - lastPacket > limit)
       render({ online: false, state: "unavailable" });
   }, 150);
   if (module === "gamepad") schedulePadDraw(); else if (module === "imu") scheduleImuDraw();
 }
+
+let liquidNav = null;
+let liquidInitialized = false;
 
 function choose(module, focus = false) {
   moduleName = module;
@@ -1554,6 +1656,10 @@ function choose(module, focus = false) {
     $("page-" + name).hidden = !active;
     if (active && focus) tab.focus();
   }
+  if (liquidNav) {
+    liquidNav.setActive(tabs.indexOf(module), !liquidInitialized);
+  }
+  liquidInitialized = true;
   history.replaceState(null, "", "#" + module);
   startStream();
 }
@@ -1611,6 +1717,35 @@ $("config-form").addEventListener("submit", async event => {
     rate: Number(dom.imuRate.value)
   }, dom.configNotice, "已应用");
   if (result?.status) updateConfig(result.status, true);
+});
+
+document.querySelector('[data-imu="firmware"]').addEventListener("click", async () => {
+  const result = await command("imu", "firmware", {}, dom.flashNotice, "已读取运行固件");
+  setFirmwareInfo(result);
+});
+dom.flashFile.addEventListener("click", () => { dom.flashFile.value = ""; });
+dom.flashFile.addEventListener("change", () => setFlashFile(dom.flashFile.files[0]));
+dom.flashDrop.addEventListener("dragover", event => {
+  event.preventDefault();
+  dom.flashDrop.classList.add("dragging");
+});
+dom.flashDrop.addEventListener("dragleave", event => {
+  if (!dom.flashDrop.contains(event.relatedTarget))
+    dom.flashDrop.classList.remove("dragging");
+});
+dom.flashDrop.addEventListener("drop", event => {
+  event.preventDefault();
+  dom.flashDrop.classList.remove("dragging");
+  const file = event.dataTransfer?.files?.[0];
+  if (file) setFlashFile(file);
+});
+$("flash-form").addEventListener("submit", async event => {
+  event.preventDefault();
+  const file = selectedFlashFile || dom.flashFile.files[0];
+  if (!file) return notify(dom.flashNotice, "请先选择 .imu 升级包", true);
+  if (!validFlashFile(file)) return notify(dom.flashNotice, "升级包大小无效", true);
+  setFirmwareInfo(null);
+  await command("imu", "flash", file, dom.flashNotice, "升级请求已受理");
 });
 
 document.querySelector('[data-imu="scan"]').addEventListener("click", async () => {
@@ -1889,6 +2024,598 @@ $("voice-cmp-clear").addEventListener("click", async () => {
   await command("voice", "clear_sessions", {}, $("voice-notice"), "对比记录已清空");
 });
 
+/* ==========================================================================
+   Apple Liquid Glass Subsystem:
+   1) WebGL2 Segmented Capsule (1.12 / 1.00 / 0.88 RGB Chromatic Dispersion)
+   2) Light / Dark System Theme Manager (syncs Canvas, WebGL2 & meta theme)
+   3) Precision Range Slider Fill Synchronization
+   ========================================================================== */
+
+function createLiquidGlassNav() {
+  const nav = $("liquid-nav");
+  const track = $("liquid-nav-track");
+  const canvas = $("liquid-nav-canvas");
+  if (!nav || !track || !canvas) return null;
+
+  const LABELS = ["手柄", "IMU", "摄像头", "语音"];
+  const SEG_XS = [0.125, 0.375, 0.625, 0.875];
+  const SANS_FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
+
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const dampFactor = (k, dt) => 1 - Math.exp(-k * Math.min(dt, 0.05));
+  const isDarkTheme = () => document.documentElement.dataset.theme === "dark";
+  const reducedMotion = () => window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  function drawRoundedRect(ctx, x, y, w, h, r) {
+    const rad = Math.min(r, w * 0.5, h * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + rad, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rad);
+    ctx.arcTo(x + w, y + h, x, y + h, rad);
+    ctx.arcTo(x, y + h, x, y, rad);
+    ctx.arcTo(x, y, x + w, y, rad);
+    ctx.closePath();
+  }
+
+  let activeIdx = Math.max(0, tabs.indexOf(hashTab()));
+  let curX = SEG_XS[activeIdx];
+  let targetX = SEG_XS[activeIdx];
+  let curVel = 0;
+
+  let pointerDown = false;
+  let dragging = false;
+  let suppressClick = false;
+  let downClientX = 0;
+  let manualX = curX;
+
+  let width = 2, height = 2, dpr = 1;
+  let trackX = 0, trackY = 0, trackW = 2, trackH = 2, trackCx = 1, trackCy = 1;
+  let rafId = 0;
+  let lastMs = 0;
+  let fallback = reducedMotion();
+
+  let gl = null;
+  let program = null;
+  let vao = null;
+  let bgTex = null;
+  let uTex, uRes, uTrackCenter, uTrackHalf, uCenter, uHalfSize, uVel, uScale, uDark;
+
+  const FULLSCREEN_VS = `#version 300 es
+    const vec2 POS[3] = vec2[3](
+      vec2(-1.0, -1.0),
+      vec2( 3.0, -1.0),
+      vec2(-1.0,  3.0)
+    );
+    out vec2 v_uv;
+    void main() {
+      vec2 p = POS[gl_VertexID];
+      v_uv = p * 0.5 + 0.5;
+      gl_Position = vec4(p, 0.0, 1.0);
+    }
+  `;
+
+  const LIQUID_FS = `#version 300 es
+    precision highp float;
+    in vec2 v_uv;
+    out vec4 outColor;
+
+    uniform sampler2D u_tex;
+    uniform vec2 u_res;
+    uniform vec2 u_trackCenter;
+    uniform vec2 u_trackHalf;
+    uniform vec2 u_center;
+    uniform vec2 u_halfSize;
+    uniform float u_vel;
+    uniform float u_scale;
+    uniform float u_dark;
+
+    float sdRoundedBox(vec2 p, vec2 b, float r) {
+      vec2 q = abs(p) - b + vec2(r);
+      return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+    }
+
+    vec2 gradCapsule(vec2 p, float halfLen) {
+      vec2 q = p;
+      q.x -= clamp(q.x, -halfLen, halfLen);
+      float len = length(q);
+      return len > 1e-4 ? (q / len) : vec2(0.0, 1.0);
+    }
+
+    // Soft diffused sky-blue radial aura behind active lens position
+    vec3 sampleWithAura(vec2 uv) {
+      vec3 base = texture(u_tex, uv).rgb;
+      vec2 px = uv * u_res;
+      vec2 rel = (px - u_center) / vec2(u_halfSize.x * 1.9, u_halfSize.y * 2.5);
+      float aura = exp(-dot(rel, rel) * 1.15);
+      vec3 skyTint = mix(vec3(0.376, 0.647, 0.980), vec3(0.220, 0.741, 0.973), 0.55);
+      float lum = dot(base, vec3(0.299, 0.587, 0.114));
+      if (u_dark < 0.5) {
+        return mix(base, mix(base, skyTint, 0.24), aura * smoothstep(0.18, 0.88, lum));
+      } else {
+        float darkSurface = 1.0 - smoothstep(0.32, 0.82, lum);
+        return base + skyTint * (aura * 0.14 * darkSurface);
+      }
+    }
+
+    void main() {
+      vec2 px = v_uv * u_res;
+      float aa = max(1.0, 1.15 * u_scale);
+
+      // Outer floating dock pill SDF & ambient drop shadow
+      vec2 pt = px - u_trackCenter;
+      float dTrack = sdRoundedBox(pt, u_trackHalf, u_trackHalf.y);
+      float trackMask = 1.0 - smoothstep(-aa, aa, dTrack);
+
+      vec2 dockShift = vec2(0.0, -5.0 * u_scale);
+      float dDockSh = sdRoundedBox(pt - dockShift, u_trackHalf * vec2(0.99, 0.96), u_trackHalf.y * 0.96);
+      float dockShAlpha = (1.0 - smoothstep(-2.0 * u_scale, 18.0 * u_scale, dDockSh)) * mix(0.16, 0.48, u_dark);
+      vec3 dockShCol = mix(vec3(0.06, 0.10, 0.18), vec3(0.0, 0.0, 0.0), u_dark);
+
+      // Moving liquid glass capsule SDF
+      vec2 p = px - u_center;
+      float r = min(u_halfSize.x, u_halfSize.y);
+      float halfLen = max(0.0, u_halfSize.x - r);
+      float d = sdRoundedBox(p, u_halfSize, r);
+      float inside = 1.0 - smoothstep(-aa, aa, d);
+
+      // Early exit for transparent exterior pixels
+      if (trackMask <= 0.001 && inside <= 0.001) {
+        if (dockShAlpha <= 0.002) {
+          outColor = vec4(0.0);
+          return;
+        }
+        outColor = vec4(dockShCol, dockShAlpha);
+        return;
+      }
+
+      vec3 bg = sampleWithAura(v_uv);
+
+      // Soft diffused floating lens shadow cast inside the track
+      float speedAmt = clamp(abs(u_vel), 0.0, 1.0);
+      vec2 shadowShift = vec2(2.0, -10.0 - speedAmt * 4.5) * u_scale;
+      float dShadow = sdRoundedBox(p - shadowShift, u_halfSize * vec2(0.97, 0.94), r * 0.94);
+      float softShadow = 1.0 - smoothstep(-6.0 * u_scale, (28.0 + speedAmt * 10.0) * u_scale, dShadow);
+      float contactShadow = 1.0 - smoothstep(-2.0 * u_scale, 9.0 * u_scale, dShadow + 3.0 * u_scale);
+
+      vec3 shadowTint = mix(vec3(0.76, 0.85, 0.95), vec3(0.45, 0.50, 0.62), u_dark);
+      vec3 shadowedBg = mix(bg, bg * shadowTint, softShadow * 0.34 + contactShadow * 0.14);
+
+      vec3 surfaceCol = shadowedBg;
+      if (inside > 0.001) {
+        vec2 grad = gradCapsule(p, halfLen);
+        float bezelW = r * 0.56;
+        float edgeT = clamp(1.0 + d / bezelW, 0.0, 1.0);
+
+        // True optical convex rim refraction (full horizontal dome dispersion, gentle vertical pull so centered text stays crystal-clear)
+        float rimProfile = pow(edgeT, 2.55);
+        vec2 rimDir = vec2(grad.x, grad.y * (0.20 + 0.18 * speedAmt));
+        vec2 rimRefract = -rimDir * rimProfile * (20.0 * u_scale) / u_res;
+        vec2 coreMag = -p * 0.048 / u_res;
+        vec2 baseDisp = rimRefract + coreMag;
+
+        // Exact RGB chromatic dispersion: 1.12 / 1.00 / 0.88
+        vec2 uvR = clamp(v_uv + baseDisp * 1.12, 0.001, 0.999);
+        vec2 uvG = clamp(v_uv + baseDisp * 1.00, 0.001, 0.999);
+        vec2 uvB = clamp(v_uv + baseDisp * 0.88, 0.001, 0.999);
+
+        vec3 refracted;
+        refracted.r = sampleWithAura(uvR).r;
+        refracted.g = sampleWithAura(uvG).g;
+        refracted.b = sampleWithAura(uvB).b;
+
+        vec2 normP = p / max(u_halfSize, vec2(1.0));
+        float topSheen = smoothstep(0.85, -0.55, normP.x * 0.35 - normP.y * 0.95) * (1.0 - edgeT * 0.45);
+        float rimBand = pow(edgeT, 2.8);
+        vec2 dirA = normalize(vec2(-0.60, 0.80));
+        vec2 dirB = normalize(vec2( 0.60, -0.80));
+        float fresnelA = pow(max(0.0, dot(grad, dirA)), 1.45) * rimBand;
+        float fresnelB = pow(max(0.0, dot(grad, dirB)), 1.75) * rimBand;
+
+        vec3 glass;
+        if (u_dark < 0.5) {
+          glass = mix(refracted, refracted * vec3(0.96, 0.99, 1.03) + vec3(0.015, 0.042, 0.072), 0.25);
+          glass = mix(glass, vec3(1.0), topSheen * 0.20);
+          glass = mix(glass, vec3(0.99, 0.995, 1.0), clamp(fresnelA * 0.94, 0.0, 1.0));
+          glass += vec3(0.220, 0.741, 0.973) * fresnelB * 0.56;
+          float strokeBand = smoothstep(0.88, 0.99, edgeT);
+          float lightBias = clamp(dot(grad, dirA) * 0.5 + 0.5, 0.0, 1.0);
+          vec3 contourCol = mix(vec3(0.58, 0.74, 0.92), vec3(1.0), lightBias);
+          glass = mix(glass, contourCol, strokeBand * 0.60);
+        } else {
+          glass = mix(refracted, refracted * vec3(0.96, 1.01, 1.08) + vec3(0.06, 0.085, 0.13), 0.30);
+          glass = mix(glass, vec3(0.90, 0.96, 1.0), topSheen * 0.13);
+          glass = mix(glass, vec3(0.96, 0.985, 1.0), clamp(fresnelA * 0.78, 0.0, 1.0));
+          glass += vec3(0.220, 0.741, 0.973) * fresnelB * 0.48;
+          float strokeBand = smoothstep(0.88, 0.99, edgeT);
+          float lightBias = clamp(dot(grad, dirA) * 0.5 + 0.5, 0.0, 1.0);
+          vec3 contourCol = mix(vec3(0.26, 0.40, 0.58), vec3(0.88, 0.94, 1.0), lightBias);
+          glass = mix(glass, contourCol, strokeBand * 0.54);
+        }
+
+        surfaceCol = mix(shadowedBg, clamp(glass, 0.0, 1.0), inside);
+      }
+
+      float solidMask = max(trackMask, inside);
+      float finalAlpha = solidMask + dockShAlpha * (1.0 - solidMask);
+      vec3 finalCol = finalAlpha > 1e-4
+        ? (surfaceCol * solidMask + dockShCol * dockShAlpha * (1.0 - solidMask)) / finalAlpha
+        : vec3(0.0);
+
+      outColor = vec4(clamp(finalCol, 0.0, 1.0), clamp(finalAlpha, 0.0, 1.0));
+    }
+  `;
+
+  function createShader(ctxGl, type, src) {
+    const s = ctxGl.createShader(type);
+    ctxGl.shaderSource(s, src);
+    ctxGl.compileShader(s);
+    if (!ctxGl.getShaderParameter(s, ctxGl.COMPILE_STATUS)) {
+      ctxGl.deleteShader(s);
+      return null;
+    }
+    return s;
+  }
+
+  function createProgram(ctxGl, vsSrc, fsSrc) {
+    const vs = createShader(ctxGl, ctxGl.VERTEX_SHADER, vsSrc);
+    const fs = createShader(ctxGl, ctxGl.FRAGMENT_SHADER, fsSrc);
+    if (!vs || !fs) return null;
+    const p = ctxGl.createProgram();
+    ctxGl.attachShader(p, vs);
+    ctxGl.attachShader(p, fs);
+    ctxGl.linkProgram(p);
+    if (!ctxGl.getProgramParameter(p, ctxGl.LINK_STATUS)) {
+      ctxGl.deleteProgram(p);
+      return null;
+    }
+    return p;
+  }
+
+  function uploadStaticTexture(ctxGl, sourceCanvas, oldTex) {
+    if (oldTex) ctxGl.deleteTexture(oldTex);
+    const tex = ctxGl.createTexture();
+    ctxGl.bindTexture(ctxGl.TEXTURE_2D, tex);
+    ctxGl.pixelStorei(ctxGl.UNPACK_FLIP_Y_WEBGL, true);
+    ctxGl.texParameteri(ctxGl.TEXTURE_2D, ctxGl.TEXTURE_WRAP_S, ctxGl.CLAMP_TO_EDGE);
+    ctxGl.texParameteri(ctxGl.TEXTURE_2D, ctxGl.TEXTURE_WRAP_T, ctxGl.CLAMP_TO_EDGE);
+    ctxGl.texParameteri(ctxGl.TEXTURE_2D, ctxGl.TEXTURE_MIN_FILTER, ctxGl.LINEAR);
+    ctxGl.texParameteri(ctxGl.TEXTURE_2D, ctxGl.TEXTURE_MAG_FILTER, ctxGl.LINEAR);
+    ctxGl.texImage2D(ctxGl.TEXTURE_2D, 0, ctxGl.RGBA, ctxGl.RGBA, ctxGl.UNSIGNED_BYTE, sourceCanvas);
+    return tex;
+  }
+
+  function enableFallback() {
+    fallback = true;
+    nav.classList.remove("webgl-ready");
+    nav.classList.add("fallback-mode");
+    nav.style.setProperty("--active-idx", String(activeIdx));
+    if (rafId) {
+      cancelAnimationFrame(rafId);
+      rafId = 0;
+    }
+  }
+
+  function buildBackdrop() {
+    const off = document.createElement("canvas");
+    off.width = width;
+    off.height = height;
+    const ctx = off.getContext("2d");
+    const dark = isDarkTheme();
+
+    // Base fill matches track surround so convex rim UV refraction never samples dark fringes
+    ctx.fillStyle = dark ? "#181b22" : "#ffffff";
+    ctx.fillRect(0, 0, width, height);
+
+    const sc = trackH / 86.0;
+    const r = trackH * 0.5;
+    drawRoundedRect(ctx, trackX, trackY, trackW, trackH, r);
+    ctx.fillStyle = dark ? "rgba(255, 255, 255, 0.042)" : "rgba(15, 23, 42, 0.036)";
+    ctx.fill();
+    ctx.lineWidth = Math.max(1, 1.3 * sc);
+    ctx.strokeStyle = dark ? "rgba(255, 255, 255, 0.13)" : "rgba(15, 23, 42, 0.085)";
+    ctx.stroke();
+
+    const fontSz = Math.round(trackH * 0.30);
+    ctx.font = `600 ${fontSz}px ${SANS_FONT}`;
+    ctx.fillStyle = dark ? "#f5f5f7" : "#0b0c10";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    const textY = trackCy + 0.4 * sc;
+    for (let i = 0; i < LABELS.length; i++) {
+      const lx = trackX + SEG_XS[i] * trackW;
+      ctx.fillText(LABELS[i], lx, textY);
+    }
+
+    return off;
+  }
+
+  function renderOnce() {
+    if (fallback || !gl || !program || !bgTex) return;
+    const sc = trackH / 86.0;
+    const absV = clamp(Math.abs(curVel), 0, 1.0);
+    const segW = trackW / LABELS.length;
+    const halfW = segW * 0.475 * (1.0 + 0.20 * absV);
+    const halfH = trackH * 0.455 * (1.0 - 0.05 * absV);
+    const lensX = trackX + curX * trackW;
+    const lensY = height - trackCy;
+
+    gl.viewport(0, 0, width, height);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.useProgram(program);
+    gl.bindVertexArray(vao);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, bgTex);
+    gl.uniform1i(uTex, 0);
+    gl.uniform2f(uRes, width, height);
+    gl.uniform2f(uTrackCenter, trackCx, height - trackCy);
+    gl.uniform2f(uTrackHalf, trackW * 0.5, trackH * 0.5);
+    gl.uniform2f(uCenter, lensX, lensY);
+    gl.uniform2f(uHalfSize, halfW, halfH);
+    gl.uniform1f(uVel, curVel);
+    gl.uniform1f(uScale, sc);
+    gl.uniform1f(uDark, isDarkTheme() ? 1.0 : 0.0);
+    gl.drawArrays(gl.TRIANGLES, 0, 3);
+  }
+
+  function step(now) {
+    rafId = 0;
+    if (fallback || !gl) return;
+    const dt = lastMs ? Math.min(0.05, Math.max(0.001, (now - lastMs) * 0.001)) : 1 / 60;
+    lastMs = now;
+
+    const goal = dragging ? manualX : targetX;
+    const prev = curX;
+    const k = dragging ? 22.0 : 14.5;
+    curX = lerp(curX, goal, dampFactor(k, dt));
+    const instVel = clamp(((curX - prev) / Math.max(dt, 0.004)) * 0.65, -1.0, 1.0);
+    curVel = lerp(curVel, instVel, dampFactor(16.0, dt));
+
+    const settled = !dragging && Math.abs(curX - targetX) < 0.0005 && Math.abs(curVel) < 0.002;
+    if (settled) {
+      curX = targetX;
+      curVel = 0;
+      lastMs = 0;
+      renderOnce();
+      return;
+    }
+
+    renderOnce();
+    rafId = requestAnimationFrame(step);
+  }
+
+  function wake() {
+    if (fallback || !gl) return;
+    if (!rafId) {
+      lastMs = 0;
+      rafId = requestAnimationFrame(step);
+    }
+  }
+
+  function resize() {
+    const navRect = nav.getBoundingClientRect();
+    const trkRect = track.getBoundingClientRect();
+    if (navRect.width < 2 || navRect.height < 2 || trkRect.width < 2 || trkRect.height < 2) return;
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    width = Math.max(2, Math.round(navRect.width * dpr));
+    height = Math.max(2, Math.round(navRect.height * dpr));
+    trackX = (trkRect.left - navRect.left) * dpr;
+    trackY = (trkRect.top - navRect.top) * dpr;
+    trackW = trkRect.width * dpr;
+    trackH = trkRect.height * dpr;
+    trackCx = trackX + trackW * 0.5;
+    trackCy = trackY + trackH * 0.5;
+
+    if (!fallback && gl) {
+      canvas.width = width;
+      canvas.height = height;
+      bgTex = uploadStaticTexture(gl, buildBackdrop(), bgTex);
+      renderOnce();
+    }
+  }
+
+  function clientToNorm(clientX) {
+    const r = track.getBoundingClientRect();
+    if (r.width <= 0) return SEG_XS[activeIdx];
+    return clamp((clientX - r.left) / r.width, SEG_XS[0], SEG_XS[SEG_XS.length - 1]);
+  }
+
+  function nearestIndex(normX) {
+    let best = 0, bestD = 9;
+    for (let i = 0; i < SEG_XS.length; i++) {
+      const d = Math.abs(normX - SEG_XS[i]);
+      if (d < bestD) { bestD = d; best = i; }
+    }
+    return best;
+  }
+
+  if (!fallback) {
+    try {
+      gl = canvas.getContext("webgl2", {
+        alpha: true,
+        antialias: true,
+        premultipliedAlpha: false,
+        powerPreference: "low-power"
+      });
+    } catch (_) {
+      gl = null;
+    }
+
+    if (gl) {
+      program = createProgram(gl, FULLSCREEN_VS, LIQUID_FS);
+      if (program) {
+        uTex = gl.getUniformLocation(program, "u_tex");
+        uRes = gl.getUniformLocation(program, "u_res");
+        uTrackCenter = gl.getUniformLocation(program, "u_trackCenter");
+        uTrackHalf = gl.getUniformLocation(program, "u_trackHalf");
+        uCenter = gl.getUniformLocation(program, "u_center");
+        uHalfSize = gl.getUniformLocation(program, "u_halfSize");
+        uVel = gl.getUniformLocation(program, "u_vel");
+        uScale = gl.getUniformLocation(program, "u_scale");
+        uDark = gl.getUniformLocation(program, "u_dark");
+        vao = gl.createVertexArray();
+        nav.classList.add("webgl-ready");
+        canvas.addEventListener("webglcontextlost", e => {
+          e.preventDefault();
+          enableFallback();
+        });
+      } else {
+        enableFallback();
+      }
+    } else {
+      enableFallback();
+    }
+  } else {
+    enableFallback();
+  }
+
+  // Interactive scrubbing / dragging across segments (mouse + touch)
+  track.addEventListener("pointerdown", e => {
+    if (e.button !== undefined && e.button !== 0) return;
+    pointerDown = true;
+    dragging = false;
+    suppressClick = false;
+    downClientX = e.clientX;
+    manualX = clientToNorm(e.clientX);
+  });
+
+  track.addEventListener("pointermove", e => {
+    if (!pointerDown) return;
+    if (!dragging && Math.abs(e.clientX - downClientX) > 7) {
+      dragging = true;
+      suppressClick = true;
+      nav.classList.add("dragging");
+      try { track.setPointerCapture(e.pointerId); } catch (_) {}
+    }
+    if (dragging) {
+      manualX = clientToNorm(e.clientX);
+      if (fallback) {
+        const idx = nearestIndex(manualX);
+        nav.style.setProperty("--active-idx", String(idx));
+      } else {
+        wake();
+      }
+    }
+  });
+
+  const finishDrag = e => {
+    if (!pointerDown) return;
+    const wasDragging = dragging;
+    pointerDown = false;
+    dragging = false;
+    nav.classList.remove("dragging");
+    if (wasDragging) {
+      const idx = nearestIndex(clientToNorm(e.clientX));
+      activeIdx = idx;
+      targetX = SEG_XS[idx];
+      nav.style.setProperty("--active-idx", String(idx));
+      if (tabs[idx] !== moduleName) choose(tabs[idx]);
+      wake();
+      setTimeout(() => { suppressClick = false; }, 60);
+    }
+  };
+
+  track.addEventListener("pointerup", finishDrag);
+  track.addEventListener("pointercancel", () => {
+    pointerDown = false;
+    dragging = false;
+    nav.classList.remove("dragging");
+    wake();
+  });
+
+  track.addEventListener("click", e => {
+    if (suppressClick) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      suppressClick = false;
+    }
+  }, true);
+
+  new ResizeObserver(() => resize()).observe(nav);
+  if (document.fonts && document.fonts.ready) {
+    document.fonts.ready.then(() => resize());
+  }
+  resize();
+
+  return {
+    setActive(idx, instant = false) {
+      const clamped = clamp(idx, 0, SEG_XS.length - 1);
+      activeIdx = clamped;
+      targetX = SEG_XS[clamped];
+      nav.style.setProperty("--active-idx", String(clamped));
+      if (instant || fallback) {
+        curX = targetX;
+        curVel = 0;
+        renderOnce();
+      } else {
+        wake();
+      }
+    },
+    refreshTheme() {
+      if (!fallback && gl) {
+        bgTex = uploadStaticTexture(gl, buildBackdrop(), bgTex);
+        renderOnce();
+      }
+    }
+  };
+}
+
+function updateRangeFill(input) {
+  if (!input) return;
+  const min = Number(input.min || 0);
+  const max = Number(input.max || 100);
+  const val = Number(input.value || 0);
+  const pct = max > min ? ((val - min) / (max - min)) * 100 : 0;
+  input.style.setProperty("--pct", Math.max(0, Math.min(100, pct)).toFixed(2) + "%");
+}
+
+function syncAllSliders() {
+  for (const el of document.querySelectorAll('input[type="range"]')) {
+    updateRangeFill(el);
+  }
+}
+
+document.addEventListener("input", event => {
+  if (event.target && event.target.type === "range") updateRangeFill(event.target);
+});
+
+// Observe programmatic slider value changes cleanly (voice & cam sync)
+const origRangeDesc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+if (origRangeDesc && origRangeDesc.set) {
+  for (const slider of document.querySelectorAll('input[type="range"]')) {
+    Object.defineProperty(slider, "value", {
+      get() { return origRangeDesc.get.call(this); },
+      set(v) {
+        origRangeDesc.set.call(this, v);
+        updateRangeFill(this);
+      }
+    });
+  }
+}
+
+function initThemeToggle() {
+  const btn = $("theme-toggle");
+  const meta = $("theme-color-meta");
+  if (!btn) return;
+  const applyTheme = theme => {
+    document.documentElement.dataset.theme = theme;
+    if (meta) meta.content = theme === "dark" ? "#0b0c0f" : "#f5f5f7";
+    try { localStorage.setItem("microduck-theme", theme); } catch (_) {}
+    if (liquidNav) liquidNav.refreshTheme();
+    if (moduleName === "gamepad") schedulePadDraw();
+    else if (moduleName === "imu") scheduleImuDraw();
+  };
+  btn.addEventListener("click", () => {
+    const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+    applyTheme(next);
+  });
+}
+
+liquidNav = createLiquidGlassNav();
+initThemeToggle();
+syncAllSliders();
 refreshVoiceUI();
 setControls();
 choose(hashTab());
+
