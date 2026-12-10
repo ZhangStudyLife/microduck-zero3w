@@ -364,7 +364,7 @@ html[data-theme="dark"] .theme-toggle .icon-moon { display: none; }
   position: absolute;
   inset: 8px 14px;
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
   align-items: stretch;
   border-radius: var(--radius-pill);
   cursor: pointer;
@@ -438,7 +438,7 @@ html[data-theme="dark"] .liquid-nav.fallback-mode .liquid-track {
   top: 3px;
   bottom: 3px;
   left: 3px;
-  width: calc((100% - 6px) / 4);
+  width: calc((100% - 6px) / 5);
   border-radius: var(--radius-pill);
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.96) 0%, rgba(242, 248, 255, 0.88) 100%);
   border: 1px solid rgba(255, 255, 255, 0.95);
@@ -3038,4 +3038,114 @@ dialog .actions {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+/* ToF depth map */
+.tof-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.tof-stage, .tof-settings { min-width: 0; }
+.tof-stage h2, .tof-settings h2 { margin: 0; }
+.tof-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+.tof-heading p { margin: 4px 0 0; color: var(--muted); font-size: 12px; }
+.tof-segments {
+  display: flex;
+  padding: 3px;
+  gap: 3px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+}
+.tof-segments button { border-radius: var(--radius-pill); background: transparent; border-color: transparent; padding: 6px 12px; }
+.tof-segments button[aria-pressed="true"] { color: var(--accent); border-color: var(--line-strong); background: var(--surface); }
+.tof-plot {
+  position: relative;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  overflow: hidden;
+  background: radial-gradient(ellipse at center, var(--surface), transparent 80%), var(--bg);
+}
+#tof-canvas {
+  display: block;
+  height: clamp(260px, 48vw, 460px);
+  width: 100%;
+  touch-action: none;
+  cursor: crosshair;
+}
+#tof-canvas[data-mode="3d"] { cursor: grab; }
+#tof-canvas[data-mode="3d"]:active { cursor: grabbing; }
+#tof-canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+#tof-plot-message, .tof-zone-badge {
+  position: absolute;
+  pointer-events: none;
+  padding: 5px 10px;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  color: var(--text);
+  font-size: 12px;
+}
+#tof-plot-message { left: 50%; top: 50%; transform: translate(-50%, -50%); }
+.tof-zone-badge { top: 12px; left: 12px; }
+.tof-legend {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  margin: 12px 0;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+}
+.tof-gradient {
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: linear-gradient(90deg, #ed5639, #f3b64c 26%, #39bfa2 53%, #267bc9 77%, #18325f);
+}
+.tof-display-tools, .tof-actions, .tof-flips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.tof-display-tools { justify-content: space-between; color: var(--muted); font-size: 13px; }
+.tof-display-tools label, .tof-flips label { display: flex; gap: 7px; align-items: center; }
+#tof-scale { width: clamp(85px, 20vw, 185px); margin: 0; }
+.tof-probe, .tof-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 12px 0 0;
+}
+.tof-probe > div, .tof-kpis > div {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 8px 10px;
+}
+.tof-probe dt, .tof-kpis dt { color: var(--muted); font-size: 11.5px; }
+.tof-probe dd, .tof-kpis dd { margin: 4px 0 0; color: var(--text); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.tof-kpis dd { font-weight: 650; }
+.tof-settings > .tof-actions { margin: 14px 0; }
+.tof-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 10px;
+  margin: 0 0 16px;
+}
+.tof-fields > label { display: grid; gap: 5px; min-width: 0; font-size: 13px; color: var(--muted); }
+.tof-fields input:not([type="checkbox"]), .tof-fields select { min-width: 0; width: 100%; }
+.tof-flips { font-size: 12px; color: var(--muted); }
+
+@media (max-width: 780px) {
+  .tof-layout { grid-template-columns: minmax(0, 1fr); }
 }

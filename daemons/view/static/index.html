@@ -61,6 +61,7 @@
       <button type="button" role="tab" id="tab-imu" aria-selected="false" aria-controls="page-imu" data-tab="imu" tabindex="-1">IMU</button>
       <button type="button" role="tab" id="tab-cam" aria-selected="false" aria-controls="page-cam" data-tab="cam" tabindex="-1">摄像头</button>
       <button type="button" role="tab" id="tab-voice" aria-selected="false" aria-controls="page-voice" data-tab="voice" tabindex="-1">语音</button>
+      <button type="button" role="tab" id="tab-tof" aria-selected="false" aria-controls="page-tof" data-tab="tof" tabindex="-1">ToF</button>
     </div>
   </nav>
 
@@ -678,6 +679,77 @@
             </form>
           </section>
         </aside>
+      </div>
+    </section>
+    <section id="page-tof" role="tabpanel" aria-labelledby="tab-tof" hidden>
+      <div class="tof-layout">
+        <div class="panel tof-stage">
+          <div class="tof-heading">
+            <div><h2>深度视图</h2><p id="tof-grid-label">8 × 8 区域</p></div>
+            <div class="tof-segments" role="group" aria-label="深度视图模式">
+              <button type="button" id="tof-2d" data-tof-view="2d" aria-pressed="true">热力矩阵</button>
+              <button type="button" id="tof-3d" data-tof-view="3d" aria-pressed="false">3D 地形</button>
+            </div>
+          </div>
+          <div class="tof-plot">
+            <canvas id="tof-canvas" tabindex="0" aria-label="ToF 深度区域图" aria-describedby="tof-zone"></canvas>
+            <span id="tof-plot-message">等待测距帧</span>
+            <span id="tof-zone-badge" class="tof-zone-badge" hidden></span>
+          </div>
+          <div class="tof-legend">
+            <span>0 mm</span><span class="tof-gradient" aria-hidden="true"></span><output id="tof-scale-label" for="tof-scale">2500 mm</output>
+          </div>
+          <div class="tof-display-tools">
+            <label>色阶上限 <input id="tof-scale" type="range" min="500" max="4000" step="100" value="2500"></label>
+            <label><input id="tof-values" type="checkbox"> 格内数值</label>
+          </div>
+          <dl class="tof-probe" id="tof-zone">
+            <div><dt>区域</dt><dd id="tof-zone-index">—</dd></div>
+            <div><dt>距离</dt><dd id="tof-zone-distance">—</dd></div>
+            <div><dt>置信状态</dt><dd id="tof-zone-status">—</dd></div>
+            <div><dt>信号 (kcps/spad)</dt><dd id="tof-zone-signal">—</dd></div>
+            <div><dt>σ (mm)</dt><dd id="tof-zone-sigma">—</dd></div>
+          </dl>
+          <dl class="tof-kpis">
+            <div><dt>最近距离</dt><dd id="tof-min">—</dd></div>
+            <div><dt>中心距离</dt><dd id="tof-center">—</dd></div>
+            <div><dt>有效区域</dt><dd id="tof-valid">—</dd></div>
+            <div><dt>实际帧率</dt><dd id="tof-fps">—</dd></div>
+            <div><dt>SPI 耗时</dt><dd id="tof-spi">—</dd></div>
+            <div><dt>重连 / 断连 / SPI 错误</dt><dd id="tof-counts">—</dd></div>
+          </dl>
+        </div>
+        <div class="panel tof-settings">
+          <h2>传感器</h2>
+          <div class="tof-actions">
+            <button type="button" id="tof-scan" data-tof-action="scan">重新探测</button>
+            <button type="button" id="tof-sleep" data-tof-action="sleep">硬件休眠</button>
+            <button type="button" id="tof-wake" data-tof-action="wake">立即唤醒</button>
+            <button type="button" id="tof-reset" data-tof-action="reset">软复位</button>
+          </div>
+          <form id="tof-form">
+            <div class="tof-fields">
+              <label>分辨率 <select name="resolution"><option value="64">8 × 8</option><option value="16">4 × 4</option></select></label>
+              <label>目标帧率 (Hz) <input name="freq_hz" type="number" min="1" max="15" value="15" required></label>
+              <label>积分时间 (ms) <input name="integration_ms" type="number" min="2" max="1000" value="5" required></label>
+              <label>锐化 (%) <input name="sharpener_pct" type="number" min="0" max="99" value="14" required></label>
+              <label>目标排序 <select name="target_order"><option value="closest">最近目标</option><option value="strongest">最强信号</option></select></label>
+              <label>测距模式 <select name="ranging_mode"><option value="continuous">连续</option><option value="autonomous">自主</option></select></label>
+              <label>旋转 <select name="rotate_deg"><option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></label>
+              <label>空闲休眠 (ms) <input name="idle_sleep_ms" type="number" min="0" max="600000" value="0" required></label>
+              <label>SPI 频率 (Hz) <input name="spi_hz" type="number" min="500000" max="3000000" value="3000000" required></label>
+              <div class="tof-flips">
+                <label><input name="hflip" type="checkbox"> 水平镜像</label>
+                <label><input name="vflip" type="checkbox"> 垂直镜像</label>
+              </div>
+            </div>
+            <div class="tof-actions">
+              <button id="tof-apply" type="submit" class="primary">应用参数</button>
+              <button id="tof-save" type="button">保存到设备</button>
+            </div>
+            <p id="tof-notice" class="notice" role="status"></p>
+          </form>
+        </div>
       </div>
     </section>
   </main>

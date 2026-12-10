@@ -126,9 +126,9 @@ let lastFlashKey = "";
 let configKey = "";
 let configDirty = false;
 let lastControlSig = "";
-const tabs = ["gamepad", "imu", "cam", "voice"];
+const tabs = ["gamepad", "imu", "cam", "voice", "tof"];
 const hashTab = () => tabs.includes(location.hash.slice(1)) ? location.hash.slice(1) : "gamepad";
-const busy = { gamepad: false, imu: false, cam: false, voice: false };
+const busy = { gamepad: false, imu: false, cam: false, voice: false, tof: false };
 
 function setHeaderStatus(name, online) {
   dom.activeLink.classList.toggle("live", online);
@@ -452,6 +452,7 @@ function renderImu(packet) {
 }
 
 function setControls() {
+  updateTofControls();
   $("cam-apply").disabled = $("cam-save").disabled = busy.cam || !camState.presets;
   const s = imuState.status;
   const flashReady = validFlashFile(selectedFlashFile);
@@ -804,7 +805,7 @@ const VOICE_DEFAULT_CFG = {
   ding: true,
   preroll: 2000,
   hot: 6000,
-  asr_primary: "cpu-zipformer-small",
+  asr_primary: "doubao-2.0",
   asr_secondary: "",
   asr_threads: 2
 };
@@ -848,7 +849,7 @@ const voiceLiveSession = {
 };
 const voiceSlotLoad = {
   kws: { state: "ready", backend: "sherpa-zhen-c16-int8", elapsed_ms: 0, load_ms: 0, error: "" },
-  primary: { state: "ready", backend: "cpu-zipformer-small", elapsed_ms: 0, load_ms: 0, error: "" },
+  primary: { state: "ready", backend: VOICE_DEFAULT_CFG.asr_primary, elapsed_ms: 0, load_ms: 0, error: "" },
   secondary: { state: "idle", backend: "", elapsed_ms: 0, load_ms: -1, error: "" }
 };
 const voiceStateLabels = {
@@ -1596,6 +1597,225 @@ function renderVoice(data) {
   }
 }
 
+
+const tofCanvas = $("tof-canvas"), tofForm = $("tof-form"), tofNotice = $("tof-notice");
+const tofFields = [...tofForm.querySelectorAll("input[name],select[name]")];
+const tofViewButtons = [...document.querySelectorAll("[data-tof-view]")];
+const tofActions = [...document.querySelectorAll("[data-tof-action]")];
+const tofStateNames = {
+  ranging: "在线", initializing: "初始化中", power_saved: "硬件休眠",
+  sleeping: "等待接入", debouncing: "确认接入", offline: "服务离线", unavailable: "服务离线"
+};
+const tofStatusNames = {
+  0: "数据尚未更新", 1: "SPAD 信号过低", 2: "目标相位异常", 3: "标准差过大",
+  4: "目标一致性失败", 5: "有效", 6: "尚未做距离折返校正", 7: "信号率一致性失败",
+  8: "目标信号率过低", 9: "有效（大脉冲）", 10: "本帧有效，上帧无目标",
+  11: "测量一致性失败", 12: "目标受锐化影响而模糊", 13: "目标数据不一致", 255: "无目标"
+};
+const tofDefaultAngle = -0.6, tofDefaultPitch = 0.64;
+let tofState = { state: "unavailable" }, tofDirty = false;
+let tofMode = "2d", tofAngle = tofDefaultAngle, tofPitch = tofDefaultPitch;
+let tofRaf = 0, tofLastDraw = 0, tofLevels = [], tofProbe = -1, tofLocked = false, tofDrag = null;
+let tofHit = () => -1;
+
+function updateTofControls() {
+  const unavailable = tofState.state === "unavailable";
+  const blocked = unavailable || busy.tof || tofState.state === "initializing";
+  $("tof-apply").disabled = blocked;
+  $("tof-save").disabled = blocked || tofDirty;
+  for (const button of tofActions) {
+    const act = button.dataset.tofAction;
+    button.disabled = blocked || (act === "sleep" && tofState.state !== "ranging") ||
+      (act === "reset" && !tofState.online);
+  }
+}
+
+function tofFpsLimit() {
+  const freq = tofForm.elements.namedItem("freq_hz");
+  freq.max = tofForm.elements.namedItem("resolution").value === "64" ? 15 : 60;
+  if (Number(freq.value) > Number(freq.max)) freq.value = freq.max;
+}
+
+function tofZone(index) {
+  tofProbe = index;
+  const grid = tofState.grid, detected = tofState.valid && index >= 0 && index < grid * grid;
+  const name = detected ? "(" + (Math.floor(index / grid) + 1) + ", " + (index % grid + 1) + ")" : "—";
+  const code = detected ? tofState.status[index] : null;
+  const mm = detected ? tofState.distance_mm[index] : -1;
+  const distance = mm >= 0 ? mm + " mm" : "—";
+  const badge = $("tof-zone-badge");
+  badge.hidden = !detected;
+  if (detected) setText(badge, (tofLocked ? "已锁定 " : "Zone ") + name + " · " + distance);
+  setText($("tof-zone-index"), name);
+  setText($("tof-zone-distance"), distance);
+  setText($("tof-zone-status"), code === null ? "—" : code + " · " + (tofStatusNames[code] || "无效"));
+  setText($("tof-zone-signal"), detected ? tofState.signal[index] : "—");
+  setText($("tof-zone-sigma"), detected ? tofState.sigma_mm[index] : "—");
+}
+
+function scheduleTofDraw() {
+  if (moduleName !== "tof" || document.hidden || tofRaf) return;
+  tofRaf = requestAnimationFrame(drawTof);
+}
+
+function drawTof(timestamp) {
+  tofRaf = 0;
+  const max = Number($("tof-scale").value);
+  const distances = tofState.valid ? tofState.distance_mm : [];
+  let moving = false;
+  if (tofMode === "3d") {
+    const blend = 1 - Math.exp(-Math.min(50, timestamp - tofLastDraw || 16) / 40);
+    if (tofLevels.length !== distances.length) tofLevels = distances.map(() => 0.04);
+    distances.forEach((mm, i) => {
+      const height = mm < 0 ? 0.04 : 0.04 + 3.15 * (1 - Math.min(mm / max, 1));
+      const difference = height - tofLevels[i];
+      if (Math.abs(difference) > 0.015) {
+        tofLevels[i] += blend * difference;
+        moving = true;
+      } else {
+        tofLevels[i] = height;
+      }
+    });
+  }
+  tofLastDraw = timestamp;
+  tofHit = scenes.tof(tofCanvas, tofState, {
+    mode: tofMode, max, numbers: $("tof-values").checked, selected: tofProbe,
+    azimuth: tofAngle, pitch: tofPitch, levels: tofLevels
+  });
+  if (moving) scheduleTofDraw();
+}
+
+function renderTof(state) {
+  if (moduleName !== "tof") return;
+  if (tofState.grid !== state.grid || !state.valid) {
+    tofLocked = false;
+    tofProbe = -1;
+    tofLevels = [];
+  }
+  tofState = state;
+  const label = tofStateNames[state.state] || "等待状态";
+  setHeaderStatus(label, state.state === "ranging", state.age_ms);
+  const meters = state.valid;
+  setText($("tof-grid-label"), (state.grid || 8) + " × " + (state.grid || 8) + " 区域");
+  setText($("tof-min"), meters && state.min_mm >= 0 ? state.min_mm + " mm" : "—");
+  setText($("tof-center"), meters && state.center_mm >= 0 ? state.center_mm + " mm" : "—");
+  setText($("tof-valid"), meters ? state.valid_count + " / " + state.resolution : "—");
+  setText($("tof-fps"), meters ? Number(state.actual_fps).toFixed(1) + " fps" : "—");
+  setText($("tof-spi"), meters ? (state.spi_read_us / 1000).toFixed(2) + " ms" : "—");
+  setText($("tof-counts"), state.reconnects === undefined ? "—" : [state.reconnects, state.disconnects, state.spi_errors].join(" / "));
+  $("tof-plot-message").hidden = !!meters;
+  setText($("tof-plot-message"), state.state === "ranging" ? "等待测距帧" : (state.error && state.error !== "-" ? "传感器通信异常" : label));
+  if (!tofDirty && !busy.tof && state.resolution) {
+    for (const field of tofFields) {
+      if (field.type === "checkbox") field.checked = !!state[field.name];
+      else field.value = state[field.name];
+    }
+    tofFpsLimit();
+  }
+  tofZone(tofProbe);
+  updateTofControls();
+  scheduleTofDraw();
+}
+
+for (const button of tofViewButtons) {
+  button.addEventListener("click", () => {
+    tofMode = button.dataset.tofView;
+    tofCanvas.dataset.mode = tofMode;
+    for (const option of tofViewButtons) option.setAttribute("aria-pressed", String(button === option));
+    scheduleTofDraw();
+  });
+}
+
+function tofPointer(event) {
+  const rect = tofCanvas.getBoundingClientRect();
+  return tofHit(event.clientX - rect.left, event.clientY - rect.top);
+}
+tofCanvas.addEventListener("pointerdown", event => {
+  tofCanvas.setPointerCapture(event.pointerId);
+  tofDrag = { x: event.clientX, y: event.clientY, angle: tofAngle, pitch: tofPitch, moved: false };
+});
+tofCanvas.addEventListener("pointermove", event => {
+  if (tofDrag && tofMode === "3d") {
+    const x = event.clientX - tofDrag.x, y = event.clientY - tofDrag.y;
+    if (Math.hypot(x, y) > 4) tofDrag.moved = true;
+    if (tofDrag.moved) {
+      tofAngle = tofDrag.angle + x * 0.012;
+      tofPitch = Math.max(0.25, Math.min(1.35, tofDrag.pitch + y * 0.008));
+    }
+  } else if (!tofLocked && !tofDrag) {
+    tofZone(tofPointer(event));
+  }
+  scheduleTofDraw();
+});
+tofCanvas.addEventListener("pointerup", event => {
+  if (tofDrag && !tofDrag.moved) {
+    const zone = tofPointer(event);
+    tofLocked = zone >= 0 && (!tofLocked || tofProbe !== zone);
+    tofZone(zone);
+  }
+  tofDrag = null;
+  scheduleTofDraw();
+});
+tofCanvas.addEventListener("pointercancel", () => { tofDrag = null; });
+tofCanvas.addEventListener("pointerleave", () => {
+  if (!tofLocked && !tofDrag) tofZone(-1);
+  scheduleTofDraw();
+});
+tofCanvas.addEventListener("dblclick", () => {
+  if (tofMode !== "3d") return;
+  tofAngle = tofDefaultAngle;
+  tofPitch = tofDefaultPitch;
+  scheduleTofDraw();
+});
+tofCanvas.addEventListener("keydown", event => {
+  if (!tofState.valid) return;
+  const grid = tofState.grid;
+  const steps = {ArrowLeft: -1, ArrowRight: 1, ArrowUp: -grid, ArrowDown: grid};
+  if (!(event.key in steps) && event.key !== "Escape") return;
+  event.preventDefault();
+  tofLocked = event.key !== "Escape";
+  tofZone(tofLocked ? Math.max(0, Math.min(grid * grid - 1, tofProbe < 0 ? 0 : tofProbe + steps[event.key])) : -1);
+  scheduleTofDraw();
+});
+new ResizeObserver(scheduleTofDraw).observe(tofCanvas);
+
+$("tof-scale").addEventListener("input", event => {
+  setText($("tof-scale-label"), event.target.value + " mm");
+  scheduleTofDraw();
+});
+$("tof-values").addEventListener("change", scheduleTofDraw);
+tofForm.addEventListener("input", () => {
+  tofDirty = true;
+  tofFpsLimit();
+  updateTofControls();
+  notify(tofNotice, "参数待应用");
+});
+tofForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const values = Object.fromEntries(tofFields.map(field => [
+    field.name, field.type === "checkbox" ? field.checked :
+      field.name === "target_order" || field.name === "ranging_mode" ? field.value : Number(field.value)
+  ]));
+  // Lock the submitted fields until the response to keep edits made during a request from being lost.
+  for (const field of tofFields) field.disabled = true;
+  try {
+    const result = await command("tof", "set", values, tofNotice, "参数已提交");
+    if (result?.status) {
+      tofDirty = false;
+      renderTof(result.status);
+    }
+  } finally {
+    for (const field of tofFields) field.disabled = false;
+  }
+});
+$("tof-save").addEventListener("click", () => command("tof", "save", {}, tofNotice, "参数已保存"));
+for (const button of tofActions) {
+  button.addEventListener("click", async () => {
+    const result = await command("tof", button.dataset.tofAction, {}, tofNotice, "指令已提交");
+    if (result?.status) renderTof(result.status);
+  });
+}
+
 function stopStream() {
   stopPlayer();
   camState = {};
@@ -1605,6 +1825,9 @@ function stopStream() {
   watchdog = null;
   cancelAnimationFrame(padRaf);
   cancelAnimationFrame(imuRaf);
+  cancelAnimationFrame(tofRaf);
+  tofRaf = tofLastDraw = 0;
+  tofDrag = null;
   padRaf = imuRaf = padLastTs = imuLastTs = 0;
   imuDisplayQ = null;
 }
@@ -1624,6 +1847,7 @@ function startStream() {
   const render = module === "gamepad" ? renderGamepad
     : module === "cam" ? renderCam
     : module === "voice" ? renderVoice
+    : module === "tof" ? renderTof
     : renderImu;
   const stream = new EventSource("/api/events?module=" + module);
   events = stream;
@@ -1640,7 +1864,9 @@ function startStream() {
     if (performance.now() - lastPacket > limit)
       render({ online: false, state: "unavailable" });
   }, 150);
-  if (module === "gamepad") schedulePadDraw(); else if (module === "imu") scheduleImuDraw();
+  if (module === "gamepad") schedulePadDraw();
+  else if (module === "imu") scheduleImuDraw();
+  else if (module === "tof") scheduleTofDraw();
 }
 
 let liquidNav = null;
@@ -1670,7 +1896,7 @@ for (const tab of document.querySelectorAll("[data-tab]")) {
     if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     event.preventDefault();
     const index = tabs.indexOf(moduleName) + (event.key === "ArrowLeft" ? -1 : 1);
-    choose(event.key === "Home" ? "gamepad" : event.key === "End" ? "voice" : tabs[(index + tabs.length) % tabs.length], true);
+    choose(event.key === "Home" ? "gamepad" : event.key === "End" ? tabs[tabs.length - 1] : tabs[(index + tabs.length) % tabs.length], true);
   });
 }
 
@@ -2037,8 +2263,8 @@ function createLiquidGlassNav() {
   const canvas = $("liquid-nav-canvas");
   if (!nav || !track || !canvas) return null;
 
-  const LABELS = ["手柄", "IMU", "摄像头", "语音"];
-  const SEG_XS = [0.125, 0.375, 0.625, 0.875];
+  const LABELS = ["手柄", "IMU", "摄像头", "语音", "ToF"];
+  const SEG_XS = [0.1, 0.3, 0.5, 0.7, 0.9];
   const SANS_FONT = '-apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
 
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
@@ -2605,6 +2831,7 @@ function initThemeToggle() {
     if (liquidNav) liquidNav.refreshTheme();
     if (moduleName === "gamepad") schedulePadDraw();
     else if (moduleName === "imu") scheduleImuDraw();
+    else if (moduleName === "tof") scheduleTofDraw();
   };
   btn.addEventListener("click", () => {
     const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";

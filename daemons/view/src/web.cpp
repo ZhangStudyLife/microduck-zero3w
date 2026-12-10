@@ -1,6 +1,7 @@
 #include <microduck/at32_imu.hpp>
 #include <microduck/ipc/paths.hpp>
 #include <microduck/ipc/unix_address.hpp>
+#include <microduck/tof.hpp>
 #include "cam_stream.hpp"
 #include "cam_webrtc.hpp"
 #include <event2/buffer.h>
@@ -241,7 +242,7 @@ private:
     }
 
     void read_source() {
-        char packet[4096];
+        char packet[8192];
         for (int i = 0; i < 16 && fd_ >= 0; ++i) {
             const auto size = recv(fd_, packet, sizeof(packet), MSG_DONTWAIT | MSG_TRUNC);
             if (size < 0 && errno == EAGAIN) return;
@@ -326,7 +327,41 @@ int integer(json_object* body, const char* key) {
     return n >= 0 && n <= 6000000 ? int(n) : -1;
 }
 
+std::string encode_tof(std::string_view action, json_object* body) {
+    if (action == "status" || action == "scan" || action == "sleep" ||
+        action == "wake" || action == "reset" || action == "save") return std::string(action);
+    if (action != "set" || json_object_object_length(body) == 0) return {};
+    const int resolution = integer(body, "resolution");
+    std::string command = "set";
+    json_object_object_foreach(body, key, value) {
+        const std::string_view name(key);
+        std::string wire;
+        if (name == "target_order" || name == "ranging_mode") {
+            if (!json_object_is_type(value, json_type_string)) return {};
+            wire.assign(json_object_get_string(value), json_object_get_string_len(value));
+            if (name == "target_order" && wire != "closest" && wire != "strongest") return {};
+            if (name == "ranging_mode" && wire != "continuous" && wire != "autonomous") return {};
+        } else if (name == "hflip" || name == "vflip") {
+            if (!json_object_is_type(value, json_type_boolean)) return {};
+            wire = json_object_get_boolean(value) ? "1" : "0";
+        } else {
+            const int n = integer(body, key);
+            if (!((name == "resolution" && (n == 16 || n == 64)) ||
+                  (name == "freq_hz" && n >= 1 && n <= (resolution == 64 ? 15 : 60)) ||
+                  (name == "spi_hz" && n >= microduck::tof::spi_min_hz && n <= microduck::tof::spi_max_hz) ||
+                  (name == "integration_ms" && n >= 2 && n <= 1000) ||
+                  (name == "sharpener_pct" && n >= 0 && n <= 99) ||
+                  (name == "idle_sleep_ms" && n >= 0 && n <= 600000) ||
+                  (name == "rotate_deg" && (n == 0 || n == 90 || n == 180 || n == 270)))) return {};
+            wire = std::to_string(n);
+        }
+        command += " " + std::string(name) + "=" + wire;
+    }
+    return command;
+}
+
 std::string encode(std::string_view module, std::string_view action, json_object* body) {
+    if (module == "tof") return encode_tof(action, body);
     if (module == "gamepad" && action == "rumble") {
         const int left = integer(body, "left"), right = integer(body, "right"), duration = integer(body, "duration");
         if (left >= 0 && left <= 100 && right >= 0 && right <= 100 && duration >= 0 &&
@@ -774,8 +809,9 @@ class App {
 public:
     explicit App(event_base* base)
         : gamepad_(base, GAMEPAD_STATE_SOCK, true, 15ms), imu_(base, IMU_STATE_SOCK, false, 10ms),
-          cam_(base, CAM_STATE_SOCK, false, 40ms), gamepad_control_(base, GAMEPAD_CONTROL_SOCK, true),
+          cam_(base, CAM_STATE_SOCK, false, 40ms), tof_(base, TOF_STATE_SOCK, false, 60ms), gamepad_control_(base, GAMEPAD_CONTROL_SOCK, true),
           imu_control_(base, IMU_CONTROL_SOCK, false), cam_control_(base, CAM_CONTROL_SOCK, false),
+          tof_control_(base, TOF_CONTROL_SOCK, false),
           cam_stream_(base), cam_webrtc_(base, cam_stream_), voice_(base, VOICE_SOCK) {
         cam_stream_.set_webrtc(&cam_webrtc_);
     }
@@ -793,6 +829,7 @@ public:
             if (query && std::string_view(query) == "module=gamepad") return gamepad_.attach(req);
             if (query && std::string_view(query) == "module=cam") return cam_.attach(req);
             if (query && std::string_view(query) == "module=imu") return imu_.attach(req);
+            if (query && std::string_view(query) == "module=tof") return tof_.attach(req);
             if (query && std::string_view(query) == "module=voice") return voice_.attach(req);
             evhttp_send_error(req, 400, nullptr);
             return;
@@ -806,6 +843,7 @@ public:
             if (path == "/static/scene.js") return send_file(req, "/scene.js", "application/javascript; charset=utf-8");
         }
         if (method == EVHTTP_REQ_POST) {
+            if (path.substr(0, 9) == "/api/tof/") return handle(req, "tof", path.substr(9), tof_control_);
             if (path.substr(0, 9) == "/api/cam/") return handle(req, "cam", path.substr(9), cam_control_);
             if (path.substr(0, 9) == "/api/imu/") return handle(req, "imu", path.substr(9), imu_control_);
             if (path.substr(0, 13) == "/api/gamepad/") return handle(req, "gamepad", path.substr(13), gamepad_control_);
@@ -866,7 +904,9 @@ private:
             respond(req, 400, R"({"ok":false,"error":"arguments"})");
             return;
         }
-        port.send(req, command, action == "cal" || action == "set" || action == "save" || action == "rumble");
+        const bool mutates = action == "cal" || action == "set" || action == "save" || action == "rumble" ||
+            (module == "tof" && (action == "sleep" || action == "wake" || action == "reset"));
+        port.send(req, command, mutates);
     }
 
     void handle_voice(evhttp_request* req, std::string_view action) {
@@ -900,8 +940,8 @@ private:
         voice_.handle_post(req, action, input_json.get());
     }
 
-    Feed gamepad_, imu_, cam_;
-    Control gamepad_control_, imu_control_, cam_control_;
+    Feed gamepad_, imu_, cam_, tof_;
+    Control gamepad_control_, imu_control_, cam_control_, tof_control_;
     CamStream cam_stream_;
     CamWebRtc cam_webrtc_;
     VoiceBridge voice_;

@@ -46,16 +46,24 @@ def cam_packet(seq, stamp, flags):
     return struct.pack("<QQIIIIHHI", seq, stamp, slot, slot * 524288, 1024, flags, 1280, 720, 1)
 
 
+def tof_packet(seq, stamp, spi, valid):
+    header = hil.TOF_FRAME.pack(0x464F544D, 1, 64, seq % 255, stamp, seq, spi, 100, 800, valid)
+    data = header + bytes(hil.TOF_PACKET_SIZE - len(header) - 4)
+    return data + struct.pack("<I", binascii.crc32(data))
+
+
 def healthy_report():
     services = {name: {"state": "active", "rss_peak_mb": 10, "cpu_mean_pct": 5} for name in hil.SERVICES}
     services["microduck-voice"].update(rss_peak_mb=60, cpu_mean_pct=23)
     services["microduck-control"] = {"state": "inactive", "pid": 0}
+    services["microduck-tof"].update(rss_peak_mb=6, cpu_mean_pct=0.8)
     return {
         "meta": {"hostname": "radxa-zero3"},
         "selftest": {"status": "PASS", "exit_code": 0},
         "resources": {"status": "PASS", "soc_temp_max_c": 73, "mem_available_min_mb": 290, "services": services},
         "imu": {"status": "PASS", "seq_gaps": 0, "configured_rate_hz": 1000, "rate_hz": 992, "dt_p99_ms": 1.5},
         "cam": {"status": "PASS", "seq_gaps": 0, "first_frame_ms": 320, "configured_fps": 20, "actual_fps": 20},
+        "tof": {"status": "PASS", "seq_gaps": 0, "configured_fps": 15, "actual_fps": 14.8},
         "voice_bench": {"status": "PASS", "neg_false_alarms": 0, "pos_recall": 0.98, "rtf": 0.2, "peak_mb": 55},
     }
 
@@ -64,7 +72,9 @@ class ParserTests(unittest.TestCase):
     def test_socket_paths_match_paths_hpp(self):
         source = (ROOT / "libs/ipc/include/microduck/ipc/paths.hpp").read_text(encoding="utf-8")
         paths = dict(re.findall(r'\b(\w+_SOCK)\[\]\s*=\s*"([^"]+)"', source))
-        expected = {name: paths[name] for name in ("CAM_STATE_SOCK", "CAM_STREAM_SOCK", "IMU_STATE_SOCK", "IMU_FAST_SOCK")}
+        expected = {name: paths[name] for name in (
+            "CAM_STATE_SOCK", "CAM_STREAM_SOCK", "IMU_STATE_SOCK", "IMU_FAST_SOCK", "TOF_STATE_SOCK", "TOF_FAST_SOCK",
+        )}
         actual = {name: value for name, value in vars(hil).items()
                   if isinstance(value, str) and value.startswith("/run/microduck/")}
         self.assertEqual(actual, expected)
@@ -196,6 +206,12 @@ class GateTests(unittest.TestCase):
             (("cam", "first_frame_ms"), 3200, "cam.first_frame_ms: 3200 > 3000"),
             (("cam", "actual_fps"), 16.9, "cam.actual_fps: 16.9 < 17"),
             (("cam", "seq_gaps"), 1, "cam.seq_gaps: 1 > 0"),
+            (("resources", "services", "microduck-tof", "rss_peak_mb"), 25,
+             "resources.microduck-tof.rss_peak_mb: 25 > 24"),
+            (("resources", "services", "microduck-tof", "cpu_mean_pct"), 3.1,
+             "resources.microduck-tof.cpu_mean_pct: 3.1 > 3"),
+            (("tof", "actual_fps"), 13.4, "tof.actual_fps: 13.4 < 13.5"),
+            (("tof", "seq_gaps"), 1, "tof.seq_gaps: 1 > 0"),
             (("voice_bench", "neg_false_alarms"), 1, "voice_bench.neg_false_alarms: 1 > 0"),
             (("voice_bench", "pos_recall"), 0.89, "voice_bench.pos_recall: 0.89 < 0.9"),
             (("voice_bench", "rtf"), 0.29, "voice_bench.rtf: 0.29 > 0.28"),
@@ -306,6 +322,31 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(hil.collect_cam(2), {"status": "SKIP", "reason": "hardware offline"})
         with patch.object(hil, "read_state", return_value={"online": True, "status": {"rate": 0}}):
             self.assertEqual(hil.run_probe(hil.collect_imu, 2)["status"], "FAIL")
+
+    def test_measure_tof_stream_and_detached_sensor(self):
+        state = {"online": True, "valid": True, "state": "ranging", "resolution": 64, "freq_hz": 15}
+        packets = [tof_packet(10, 100000000, 2010, 59), tof_packet(11, 167000000, 2160, 61),
+                   tof_packet(13, 234000000, 2200, 60)]
+        with patch.multiple(hil.socket, AF_UNIX=1, SOCK_SEQPACKET=5, create=True), patch.object(
+            hil.socket, "socket"
+        ) as create_socket, patch.object(hil, "receive_stream", return_value=iter(packets)), patch.object(
+            hil, "read_state", return_value=state
+        ):
+            client = create_socket.return_value.__enter__.return_value
+            client.recv.return_value = json.dumps(state).encode()
+            result = hil.measure_tof(2)
+            self.assertEqual(result["status"], "PASS")
+            self.assertEqual((result["frames"], result["seq_gaps"], result["dt_p99_ms"]), (3, 1, 67.0))
+            self.assertAlmostEqual(result["actual_fps"], 2 / 0.134)
+            self.assertAlmostEqual(result["spi_read_mean_us"], 6370 / 3)
+            self.assertAlmostEqual(result["spi_read_p99_us"], 2199.2)
+            self.assertAlmostEqual(result["valid_zone_ratio"], 60 / 64)
+            client.recv.return_value = b'{"state":"sleeping","error":"-"}'
+            self.assertEqual(hil.measure_tof(2), {"status": "SKIP", "reason": "ToF sensor detached"})
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            hil.parse_tof_frame(packets[0][:-1] + bytes([packets[0][-1] ^ 1]))
+        with self.assertRaisesRegex(ValueError, "length"):
+            hil.parse_tof_frame(packets[1][:-1])
 
     def test_resource_window_uses_elapsed_ticks_and_inactive_unit(self):
         clock = [0.0]

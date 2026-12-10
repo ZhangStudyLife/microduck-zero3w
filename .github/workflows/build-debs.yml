@@ -43,7 +43,7 @@ jobs:
             git ls-files -z '*.sh' 'debian/*.post*' 'tools/completions/*'
             git grep -Ilz -E '^#!.*(ba|da|k|z)?sh([[:space:]]|$)' --
           } | sort -zu | xargs -0 -r shellcheck -x
-          git ls-files -z '*.py' daemons/cam/camctl daemons/gamepad/gamepadctl daemons/control/robotctl | xargs -0 -r python3 -m py_compile
+          git ls-files -z '*.py' daemons/cam/camctl daemons/gamepad/gamepadctl daemons/control/robotctl daemons/tof/tofctl | xargs -0 -r python3 -m py_compile
 
       - name: Check Python with Ruff
         run: |
@@ -51,7 +51,7 @@ jobs:
           "$RUNNER_TEMP/microduck-lint/bin/python" -m pip install --only-binary=:all: --require-hashes -r /dev/stdin <<'RUFF'
           ruff==0.17.6 --hash=sha256:aa3b08254a732acba246891089a152c47c5733dc36b8ecb76ce8602f8326e5e4
           RUFF
-          git ls-files -z '*.py' daemons/cam/camctl daemons/gamepad/gamepadctl daemons/control/robotctl |
+          git ls-files -z '*.py' daemons/cam/camctl daemons/gamepad/gamepadctl daemons/control/robotctl daemons/tof/tofctl |
             xargs -0 -r "$RUNNER_TEMP/microduck-lint/bin/ruff" check --config ruff.toml
 
       - name: Check architecture and frontend contracts
@@ -154,6 +154,7 @@ jobs:
         run: |
           set -eu
           cmake -S . -B /tmp/microduck-sanitized -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_C_FLAGS="-Wall -Wextra -Wformat=2 -Werror -fsanitize=address,undefined -fno-omit-frame-pointer" \
             -DCMAKE_CXX_FLAGS="-Wall -Wextra -Wformat=2 -Werror -fsanitize=address,undefined -fno-omit-frame-pointer"
           cmake --build /tmp/microduck-sanitized -j2
           ctest --test-dir /tmp/microduck-sanitized -j2 --output-on-failure --no-tests=error
@@ -172,6 +173,7 @@ jobs:
             --filter 'libs/(s288|at32_imu|speech)/' --filter 'libs/ipc/include/' \
             --filter 'daemons/(cam/src/settings.hpp|gamepad/src/controls.hpp|voice/src/(audio_fe\.hpp|voice_logic\.hpp|ipc\.cpp))' \
             --filter 'daemons/control/(joints.hpp|controller.cpp)' \
+            --filter 'libs/vl53l8cx/(include|src)/' --filter 'daemons/tof/src/tof_service_logic\.hpp$' \
             --output /tmp/core-coverage.txt
           cat /tmp/core-coverage.txt
           { echo '### Core line coverage'; echo '~~~text'; cat /tmp/core-coverage.txt; echo '~~~'; } >> "$GITHUB_STEP_SUMMARY"
@@ -181,6 +183,7 @@ jobs:
             --filter 'libs/ipc/include/' \
             --filter 'libs/speech/src/(audio_queue|base64|json_strings)\.hpp$' \
             --filter 'daemons/(cam/src/settings\.hpp|gamepad/src/controls\.hpp|voice/src/(audio_fe\.hpp|voice_logic\.hpp|ipc\.cpp)|control/(joints\.hpp|controller\.cpp))$' \
+            --filter 'libs/vl53l8cx/(include|src)/' --filter 'daemons/tof/src/tof_service_logic\.hpp$' \
             --fail-under-line 75 --output /tmp/core-ratchet.txt || status=$?
           cat /tmp/core-ratchet.txt
           { echo '### Host core line coverage (minimum 75%)'; echo '~~~text'; cat /tmp/core-ratchet.txt; echo '~~~'; } >> "$GITHUB_STEP_SUMMARY"

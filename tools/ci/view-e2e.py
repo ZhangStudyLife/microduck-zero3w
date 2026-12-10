@@ -22,7 +22,7 @@ except ImportError:
     raise SystemExit("Install Playwright with: python -m pip install -r tools/ci/view-e2e.lock") from None
 
 STATIC = Path(__file__).resolve().parents[2] / "daemons/view/static"
-TABS = ("gamepad", "imu", "cam", "voice")
+TABS = ("gamepad", "imu", "cam", "voice", "tof")
 FIRMWARE = {"size": 4096, "crc32": 0x1A2B3C4D}
 RUMBLE = {"left": 30, "right": 60, "duration": 240}
 STOP = {"left": 0, "right": 0, "duration": 0}
@@ -37,8 +37,8 @@ PLACEHOLDER_JPEG = base64.b64decode(
     "AAAAAP/EABQRAQAAAAAAAAAAAAAAAAAAAAD/2gAMAwEAAhEDEQA/AJ/AB//Z"
 )
 
-# Snapshot and event fields follow the renderGamepad, renderImu, renderCam and
-# renderVoice consumers in view.js. Keep the non-placeholder values distinct.
+TOF_DISTANCES = [312 + i * 19 if i not in (5, 26, 59) else -1 for i in range(64)]
+# Snapshot and event fields follow the view.js consumers. Keep the values distinct.
 SNAPSHOTS = {
     "gamepad": {
         "online": True, "age_ms": 10, "state": "online", "input": "/dev/input/event0",
@@ -60,6 +60,16 @@ SNAPSHOTS = {
         "width": 640, "height": 480, "fps": 20, "actual_fps": 19.5, "actual_kbps": 1134,
         "bitrate_kbps": 1200, "quality": 85, "gop": 30, "hflip": False, "vflip": False,
         "generation": 3, "frame_seq": 700, "dropped": 2, "viewers": 1, "presets": ["640x480", "1280x720"],
+    },
+    "tof": {
+        "online": True, "valid": True, "state": "ranging", "age_ms": 4, "seq": 820,
+        "device": "/dev/spidev3.0", "resolution": 64, "grid": 8, "freq_hz": 15, "actual_fps": 14.9,
+        "spi_hz": 3000000, "spi_read_us": 2180, "integration_ms": 5, "sharpener_pct": 14,
+        "target_order": "closest", "ranging_mode": "continuous", "idle_sleep_ms": 0,
+        "hflip": False, "vflip": False, "rotate_deg": 0, "min_mm": 312, "center_mm": 910,
+        "valid_count": 61, "reconnects": 2, "disconnects": 1, "spi_errors": 3, "error": "-",
+        "distance_mm": TOF_DISTANCES, "status": [5 if mm >= 0 else 255 for mm in TOF_DISTANCES],
+        "signal": [400 - i * 3 for i in range(64)], "sigma_mm": [2 + i % 6 for i in range(64)],
     },
     "voice": {
         "online": True, "ev": "telemetry", "state": "LISTENING", "connecting": False,
@@ -87,8 +97,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
-    def reply_json(self, status, **data):
-        self.reply(status, "application/json", json.dumps(data).encode("utf-8"))
+    def reply_json(self, status_code, /, **data):
+        self.reply(status_code, "application/json", json.dumps(data).encode("utf-8"))
 
     def serve_events(self, module):
         self.send_response(200)
@@ -139,7 +149,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802  # BaseHTTPRequestHandler dispatches this method by HTTP verb.
         path = urlsplit(self.path).path
-        endpoint = re.fullmatch(r"/api/(gamepad|imu|cam|voice)/([\w/-]+)", path)
+        endpoint = re.fullmatch(r"/api/(gamepad|imu|cam|voice|tof)/([\w/-]+)", path)
         if not endpoint:
             self.reply_json(404, ok=False, error="unknown endpoint")
             return
@@ -159,6 +169,8 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.reply_json(400, ok=False, error="mock rejected")
         elif (module, action) == ("imu", "firmware"):
             self.reply_json(200, ok=True, **FIRMWARE)
+        elif module == "tof":
+            self.reply_json(200, ok=True, status={**SNAPSHOTS["tof"], **(payload if action == "set" else {})})
         elif (module, action) == ("cam", "webrtc/offer"):
             self.reply_json(200, ok=False, error="webrtc_sdp")
         else:
@@ -242,6 +254,45 @@ def voice(page):
     expect(page.locator("#voice-log-box")).to_contain_text(TRANSCRIPT)
 
 
+def tof(page, posts):
+    activate(page, "tof")
+    expect(page.locator("#active-link")).to_have_text("在线")
+    for field, value in (("min", "312 mm"), ("center", "910 mm"), ("fps", "14.9 fps"),
+                         ("valid", "61 / 64"), ("spi", "2.18 ms"), ("counts", "2 / 1 / 3")):
+        expect(page.locator(f"#tof-{field}")).to_have_text(value)
+    canvas = page.locator("#tof-canvas")
+    canvas.press("ArrowRight")
+    expect(page.locator("#tof-zone-distance")).to_have_text("312 mm")
+    page.locator("#tof-3d").click()
+    expect(page.locator("#tof-3d")).to_have_attribute("aria-pressed", "true")
+    expect(canvas).to_have_attribute("data-mode", "3d")
+    page.locator("#tof-2d").click()
+    expect(page.locator("#tof-2d")).to_have_attribute("aria-pressed", "true")
+
+    for action in ("scan", "sleep"):
+        page.locator(f"#tof-{action}").click()
+        expect(page.locator("#tof-notice")).to_have_text("指令已提交")
+        assert posts.get(timeout=2) == ("tof", action, {})
+
+    fields = page.locator("#tof-form")
+    fields.locator('[name="resolution"]').select_option("16")
+    frequency = fields.locator('[name="freq_hz"]')
+    expect(frequency).to_have_attribute("max", "60")
+    frequency.fill("45")
+    fields.locator('[name="hflip"]').check()
+    expect(page.locator("#tof-save")).to_be_disabled()
+    expect(page.locator("#tof-notice")).to_have_text("参数待应用")
+    page.locator("#tof-apply").click()
+    expect(page.locator("#tof-notice")).to_have_text("参数已提交")
+    module, action, payload = posts.get(timeout=2)
+    assert (module, action) == ("tof", "set")
+    assert payload == {
+        "resolution": 16, "freq_hz": 45, "integration_ms": 5, "sharpener_pct": 14,
+        "target_order": "closest", "ranging_mode": "continuous", "rotate_deg": 0,
+        "idle_sleep_ms": 0, "spi_hz": 3000000, "hflip": True, "vflip": False,
+    }
+
+
 def theme_and_navigation(page):
     document = page.locator("html")
     initial = document.get_attribute("data-theme")
@@ -258,7 +309,7 @@ def theme_and_navigation(page):
 
 def responsive(page, width, height):
     page.set_viewport_size({"width": width, "height": height})
-    panels = ("#pad-canvas", "#imu-canvas", "#cam-viewport", "#voice-stage")
+    panels = ("#pad-canvas", "#imu-canvas", "#cam-viewport", "#voice-stage", "#tof-canvas")
     for module, panel in zip(TABS, panels, strict=True):
         activate(page, module)
         expect(page.locator(panel)).to_be_visible()
@@ -342,10 +393,11 @@ def run(browser, url, posts):
             check("IMU SSE and firmware POST", imu, page, posts)
             check("Camera SSE and placeholder image", cam, page)
             check("Voice SSE, engine, stage, transcript and logs", voice, page)
+            check("ToF SSE, depth views and configuration POST", tof, page, posts)
             check("Theme round-trip and WebGL2 navigation or fallback", theme_and_navigation, page)
             check("HTTP 400 displays a controlled error", backend_error, page, posts)
-        check("1440x900: four tabs visible and no horizontal overflow", responsive, page, 1440, 900)
-        check("390x844: four tabs visible and no horizontal overflow", responsive, page, 390, 844)
+        check("1440x900: five tabs visible and no horizontal overflow", responsive, page, 1440, 900)
+        check("390x844: five tabs visible and no horizontal overflow", responsive, page, 390, 844)
         check("Zero pageerror, console.error and static HTTP failures", no_browser_errors)
     return int(failures > 0)
 

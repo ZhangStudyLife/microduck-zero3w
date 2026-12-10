@@ -3,7 +3,9 @@
 
 import argparse
 import array
+import binascii
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from decimal import Decimal
 import getpass
@@ -24,23 +26,27 @@ CAM_STATE_SOCK = "/run/microduck/cam/state.sock"
 CAM_STREAM_SOCK = "/run/microduck/cam/stream.sock"
 IMU_STATE_SOCK = "/run/microduck/imu/state.sock"
 IMU_FAST_SOCK = "/run/microduck/imu/state-1khz.sock"
+TOF_STATE_SOCK = "/run/microduck/tof/state.sock"
+TOF_FAST_SOCK = "/run/microduck/tof/state-fast.sock"
+TOF_FRAME = struct.Struct("<IHBBQIIhhB")
+TOF_PACKET_SIZE = TOF_FRAME.size + 64 * (2 + 1 + 2 + 4) + 4
 VOICE_CONFIG = Path("/etc/microduck/voice.conf")
 FRIDAYD = "/usr/libexec/microduck/fridayd"
-SERVICES = tuple(f"microduck-{name}" for name in ("cam", "imu", "gamepad", "voice", "view", "control"))
+SERVICES = tuple(f"microduck-{name}" for name in ("cam", "imu", "gamepad", "voice", "view", "control", "tof"))
 CAM_INIT = struct.Struct("<4I")
 CAM_FRAME = struct.Struct("<QQIIIIHHI")
 CAM_PROTOCOL = (0x4D43414D, 2, 8, 524288)
 CAM_FLAGS = {"keyframe": 1, "mjpeg": 2, "h265": 4}
 IMU_MAX_PACKET = 8 + 265
 VOICE_TIMEOUT = 600
-OPTIONAL = ("imu", "cam", "voice_bench")
+OPTIONAL = ("imu", "cam", "tof", "voice_bench")
 
 DEFAULT_THRESHOLDS = {
     "soc_temp_max_c": 78.0,
     "mem_available_min_mb": 180.0,
     "service_rss_max_mb": {
         "microduck-voice": 95.0, "microduck-view": 64.0, "microduck-cam": 96.0,
-        "microduck-imu": 32.0, "microduck-gamepad": 32.0,
+        "microduck-imu": 32.0, "microduck-gamepad": 32.0, "microduck-tof": 24.0,
     },
     "voice_cpu_mean_pct_max": 35.0,
     "imu_seq_gaps_max": 0,
@@ -50,6 +56,9 @@ DEFAULT_THRESHOLDS = {
     "cam_first_frame_ms_max": 3000.0,
     "cam_configured_fps_ratio_min": 0.85,
     "cam_seq_gaps_max": 0,
+    "tof_cpu_mean_pct_max": 3.0,
+    "tof_configured_fps_ratio_min": 0.90,
+    "tof_seq_gaps_max": 0,
     "voice_neg_false_alarms_max": 0,
     "voice_pos_recall_min": 0.90,
     "voice_rtf_max": 0.28,
@@ -311,6 +320,51 @@ def collect_imu(seconds):
     return {"status": "PASS", "configured_rate_hz": rate, **metrics}
 
 
+def parse_tof_frame(packet):
+    if len(packet) != TOF_PACKET_SIZE:
+        raise ValueError("invalid ToF fast packet length")
+    if binascii.crc32(packet[:-4]) != struct.unpack_from("<I", packet, len(packet) - 4)[0]:
+        raise ValueError("invalid ToF fast packet checksum")
+    magic, version, zones, stream, stamp, seq, spi_us, _, _, valid = TOF_FRAME.unpack_from(packet)
+    if (magic, version) != (0x464F544D, 1) or zones not in (16, 64) or stream == 255 or valid > zones:
+        raise ValueError("invalid ToF fast packet fields")
+    return seq, stamp, spi_us, valid, zones
+
+
+def measure_tof(seconds):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as state_client:
+        state_client.settimeout(3)
+        state_client.connect(TOF_STATE_SOCK)
+        deadline = time.monotonic() + 5
+        while True:
+            state = json.loads(state_client.recv(3200))
+            if state.get("state") == "sleeping" and state.get("error") == "-":
+                return {"status": "SKIP", "reason": "ToF sensor detached"}
+            if state.get("valid") is True and state.get("online") is True:
+                break
+            if time.monotonic() >= deadline:
+                raise ValueError(f"ToF did not produce a valid frame: {state.get('state')} {state.get('error')}")
+        configured = state["freq_hz"]
+        if not finite_number(configured) or configured <= 0:
+            raise ValueError("missing online ToF configuration frequency")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+        client.settimeout(2)
+        client.connect(TOF_FAST_SOCK)
+        frames = [parse_tof_frame(packet) for packet in receive_stream(client, TOF_PACKET_SIZE, seconds)]
+        final = read_state(TOF_STATE_SOCK)
+    if (final.get("state") != "ranging" or
+            any(state.get(key) != final.get(key) for key in ("freq_hz", "resolution", "reconnects", "disconnects")) or
+            any(zones != state["resolution"] for _, _, _, _, zones in frames)):
+        raise ValueError("ToF state or configuration changed while sampling")
+    metrics = stream_statistics([(seq, stamp) for seq, stamp, _, _, _ in frames], 32)
+    spi = sorted(spi_us for _, _, spi_us, _, _ in frames)
+    return {
+        "status": "PASS", "configured_fps": configured, "actual_fps": metrics["rate_hz"], **metrics,
+        "spi_read_mean_us": statistics.fmean(spi), "spi_read_p99_us": percentile(spi, 0.99),
+        "valid_zone_ratio": statistics.fmean(valid / zones for _, _, _, valid, zones in frames),
+    }
+
+
 def receive_cam_init(client):
     fds = array.array("i")
     data, rights, flags, _ = client.recvmsg(CAM_INIT.size, socket.CMSG_SPACE(fds.itemsize))
@@ -510,10 +564,17 @@ def run_probe(probe, *args):
 
 
 def collect_board(args):
+    meta = run_probe(collect_meta)
+    selftest = run_probe(collect_selftest)
+    # Keep the fast ToF stream open across the resource window to measure CPU under load.
+    with ThreadPoolExecutor(max_workers=1) as workers:
+        tof = workers.submit(run_probe, measure_tof, args.resource_seconds)
+        resources = run_probe(collect_resources, args.resource_seconds)
     return {
-        "meta": run_probe(collect_meta),
-        "selftest": run_probe(collect_selftest),
-        "resources": run_probe(collect_resources, args.resource_seconds),
+        "meta": meta,
+        "selftest": selftest,
+        "resources": resources,
+        "tof": tof.result(),
         "imu": run_probe(collect_imu, args.imu_seconds),
         "cam": run_probe(collect_cam, args.cam_seconds),
         "voice_bench": run_probe(collect_voice, args),
@@ -576,6 +637,7 @@ def compare_baseline(report, baseline):
         ("imu", "dt_p99_ms", lambda old, new: new > old * Decimal("1.50") and new - old > 1,
          "IMU p99 increased by more than 50% and 1 ms"),
         ("cam", "actual_fps", lambda old, new: new < old * Decimal("0.90"), "camera FPS dropped by more than 10%"),
+        ("tof", "actual_fps", lambda old, new: new < old * Decimal("0.90"), "ToF FPS dropped by more than 10%"),
     ):
         add(f"{section}.{key}", metric_value(baseline, section, key), metric_value(report, section, key),
             regressed, rule)
@@ -630,6 +692,8 @@ def evaluate_report(report, thresholds=None, baseline=None, *, required=()):
                 bound(f"resources.{name}.rss_peak_mb", service.get("rss_peak_mb"), limits["service_rss_max_mb"][name])
             if name == "microduck-voice":
                 bound(f"resources.{name}.cpu_mean_pct", service.get("cpu_mean_pct"), limits["voice_cpu_mean_pct_max"])
+            if name == "microduck-tof":
+                bound(f"resources.{name}.cpu_mean_pct", service.get("cpu_mean_pct"), limits["tof_cpu_mean_pct_max"])
     if (imu := result.get("imu", {})).get("status") == "PASS":
         bound("imu.seq_gaps", imu.get("seq_gaps"), limits["imu_seq_gaps_max"])
         configured = imu.get("configured_rate_hz")
@@ -649,6 +713,14 @@ def evaluate_report(report, thresholds=None, baseline=None, *, required=()):
         else:
             failures.append("cam.configured_fps: missing or invalid measurement")
         bound("cam.seq_gaps", cam.get("seq_gaps"), limits["cam_seq_gaps_max"])
+    if (tof := result.get("tof", {})).get("status") == "PASS":
+        configured = tof.get("configured_fps")
+        if finite_number(configured) and configured > 0:
+            bound("tof.actual_fps", tof.get("actual_fps"), configured * limits["tof_configured_fps_ratio_min"],
+                  minimum=True)
+        else:
+            failures.append("tof.configured_fps: missing or invalid measurement")
+        bound("tof.seq_gaps", tof.get("seq_gaps"), limits["tof_seq_gaps_max"])
     if (voice := result.get("voice_bench", {})).get("status") == "PASS":
         bound("voice_bench.neg_false_alarms", voice.get("neg_false_alarms"), limits["voice_neg_false_alarms_max"])
         bound("voice_bench.pos_recall", voice.get("pos_recall"), limits["voice_pos_recall_min"], minimum=True)
@@ -724,6 +796,9 @@ def print_report(report, file):
         "imu": (("frames", "frames"), ("rate_hz", "Hz"), ("dt_p99_ms", "p99 ms"), ("seq_gaps", "gaps")),
         "cam": (("first_frame_ms", "first ms"), ("actual_fps", "fps"), ("seq_gaps", "gaps"),
                 ("returned_idle", "returned idle"), ("viewers_after", "viewers after")),
+        "tof": (("actual_fps", "fps"), ("dt_p99_ms", "p99 ms"), ("seq_gaps", "gaps"),
+                ("spi_read_mean_us", "SPI mean us"), ("spi_read_p99_us", "SPI p99 us"),
+                ("valid_zone_ratio", "valid zone ratio")),
         "voice_bench": (("pos_recall", "recall"), ("neg_false_alarms", "false alarms"), ("rtf", "RTF"),
                         ("peak_mb", "peak MB")),
         "view_e2e": (("exit_code", "exit"), ("url", "URL")),
@@ -769,6 +844,7 @@ def argument_parser():
     parser.add_argument("--voice-agc", type=int, choices=(0, 1))
     parser.add_argument("--require-imu", action="store_true")
     parser.add_argument("--require-cam", action="store_true")
+    parser.add_argument("--require-tof", action="store_true")
     parser.add_argument("--require-voice-bench", action="store_true")
     parser.add_argument("--with-view-e2e", action="store_true", help="run the read-only web smoke test from this computer")
     parser.add_argument("--thresholds", help="JSON object or path to a JSON threshold override")
