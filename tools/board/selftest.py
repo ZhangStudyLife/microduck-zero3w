@@ -58,6 +58,11 @@ def imu():
     return f"online={state['online']} valid={state['valid']}" if state["online"] else ""
 
 
+def tof():
+    state = json.loads(command("tofctl", "status", "--json"))
+    return f"{state['grid']}x{state['grid']} {state['state']}" if state["online"] else ""
+
+
 def view():
     with build_opener(ProxyHandler({})).open("http://127.0.0.1:8080/", timeout=3) as response:
         return "HTTP 200" if response.status == 200 and response.read(1) else ""
@@ -126,7 +131,7 @@ def main():
         failed |= status == "FAIL"
         return detail if passed else None
 
-    units = [f"microduck-{name}.service" for name in ("cam", "imu", "gamepad", "voice", "view")]
+    units = [f"microduck-{name}.service" for name in ("cam", "imu", "gamepad", "voice", "view", "tof")]
     for unit in [*units, "aic8800-bt-nosniff.service"]:
         check(unit, lambda u=unit: command("systemctl", "is-active", u) == "active")
     control = "microduck-control.service"
@@ -140,7 +145,7 @@ def main():
         check(str(path), path.is_socket)
     for path in ("@CAM_STATE_SOCK@", "@CAM_CONTROL_SOCK@", "@CAM_STREAM_SOCK@", "@IMU_STATE_SOCK@",
                  "@IMU_FAST_SOCK@", "@IMU_CONTROL_SOCK@", "@GAMEPAD_STATE_SOCK@", "@GAMEPAD_FAST_SOCK@",
-                 "@GAMEPAD_CONTROL_SOCK@", "@VOICE_SOCK@"):
+                 "@GAMEPAD_CONTROL_SOCK@", "@VOICE_SOCK@", "@TOF_STATE_SOCK@", "@TOF_FAST_SOCK@", "@TOF_CONTROL_SOCK@"):
         check(path, Path(path).is_socket)
     for name, probe in (("groups", hardware_groups), ("boot", overlays), ("Web", view)):
         check(name, probe)
@@ -154,6 +159,7 @@ def main():
     check("rkaiq_3A.service", lambda: command("systemctl", "is-active", "rkaiq_3A.service") == "active", True)
     check("IMX219 sensor", lambda: any(Path("/sys/bus/i2c/drivers/imx219").glob("[0-9]*-*")), True)
     check("IMU online", imu, True)
+    check("ToF online", tof, True)
     check("gamepad online", gamepad, True)
     check("/etc/microduck/secrets.env", Path("/etc/microduck/secrets.env").is_file, True)
     return int(failed)

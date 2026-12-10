@@ -602,5 +602,130 @@ const scenes = (() => {
     ctx.restore();
   }
 
-  return { gamepad, imu, toQuaternion, slerpQuat, quatDelta, euler };
+  const depthStops = ["#ed5639", "#f3b64c", "#39bfa2", "#267bc9", "#18325f"];
+  function depthColor(mm, max) {
+    const t = Math.max(0, Math.min(4, 4 * mm / max));
+    const i = Math.min(3, Math.floor(t));
+    return mixHex(depthStops[i], depthStops[i + 1], t - i);
+  }
+
+  function tof(canvas, state, options) {
+    const target = prepareCanvas(canvas);
+    if (!target) return () => -1;
+    const {ctx, width, height, dpr} = target;
+    ctx.clearRect(0, 0, width, height);
+    const grid = state.grid;
+    const distances = state.distance_mm;
+    if (!state.valid || (grid !== 4 && grid !== 8) || distances?.length !== grid * grid) return () => -1;
+    const {mode, max, numbers, selected, azimuth, pitch, levels} = options;
+    const dark = document.documentElement.dataset.theme === "dark";
+    const muted = dark ? "#303947" : "#d9e1e9";
+    const hatch = dark ? "#435164" : "#bfccd8";
+    const valid = i => (state.status[i] === 5 || state.status[i] === 9) && distances[i] >= 0;
+    const minimum = distances.findIndex((mm, i) => valid(i) && mm === state.min_mm);
+    const paths = [];
+
+    function shape(points) {
+      const polygon = new Path2D();
+      polygon.moveTo(...points[0]);
+      for (const point of points.slice(1)) polygon.lineTo(...point);
+      polygon.closePath();
+      return polygon;
+    }
+
+    function face(path, fill) {
+      ctx.fillStyle = fill;
+      ctx.fill(path);
+    }
+
+    function highlight(path, i) {
+      if (i !== selected && i !== minimum) return;
+      ctx.save();
+      ctx.strokeStyle = i === minimum ? "#ffd286" : "#f6fbff";
+      ctx.shadowColor = ctx.strokeStyle;
+      ctx.shadowBlur = i === minimum ? 8 : 3;
+      ctx.lineWidth = 2;
+      ctx.stroke(path);
+      ctx.restore();
+    }
+
+    if (mode === "2d") {
+      const cell = (Math.min(width, height) - 28) / grid;
+      if (cell <= 0) return () => -1;
+      const left = (width - grid * cell) / 2;
+      const top = (height - grid * cell) / 2;
+      const gap = cell > 35 ? 3 : 2;
+      for (let i = 0; i < distances.length; ++i) {
+        const x = left + (i % grid) * cell + gap / 2;
+        const y = top + Math.floor(i / grid) * cell + gap / 2;
+        const size = cell - gap;
+        const square = new Path2D();
+        square.roundRect(x, y, size, size, Math.min(7, size / 4));
+        face(square, valid(i) ? depthColor(distances[i], max) : muted);
+        paths.push({i, paths: [square]});
+        if (!valid(i)) {
+          ctx.save();
+          ctx.clip(square);
+          ctx.strokeStyle = hatch;
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          for (let offset = -size; offset < size; offset += 6) {
+            ctx.moveTo(x + offset, y + size);
+            ctx.lineTo(x + offset + size, y);
+          }
+          ctx.stroke();
+          ctx.restore();
+        } else if (numbers) {
+          label(ctx, String(distances[i]), x + size / 2, y + size / 2 + (i === minimum ? 3 : 0),
+                "#fff", Math.min(13, size * 0.28), 700);
+        }
+        highlight(square, i);
+        if (i === minimum && size >= 22) label(ctx, "MIN", x + size / 2, y + (numbers ? 6 : size / 2), "#fff", 8, 750);
+      }
+    } else {
+      const scale = Math.min((width - 28) / (grid * 1.45), (height - 32) / (grid * 1.45 + 3.8));
+      const cos = Math.cos(azimuth), sin = Math.sin(azimuth);
+      const depth = (x, y) => x * sin + y * cos;
+      const project = (x, y, z) => [
+        width / 2 + (x * cos - y * sin) * scale,
+        height * 0.58 + (depth(x, y) * Math.sin(pitch) - z * Math.cos(pitch)) * scale
+      ];
+      const ordered = distances.map((_, i) => {
+        const x = i % grid - (grid - 1) / 2, y = Math.floor(i / grid) - (grid - 1) / 2;
+        return {i, x, y, depth: depth(x, y)};
+      }).sort((a, b) => a.depth - b.depth);
+      for (const {i, x, y} of ordered) {
+        const z = valid(i) ? levels[i] : 0.04;
+        const corners = [[x - 0.43, y - 0.43], [x + 0.43, y - 0.43],
+                         [x + 0.43, y + 0.43], [x - 0.43, y + 0.43]];
+        const floor = corners.map(([u, v]) => project(u, v, 0));
+        const roof = corners.map(([u, v]) => project(u, v, z));
+        const color = valid(i) ? depthColor(distances[i], max) : muted;
+        const visible = [];
+        for (let side = 0; side < 4; ++side) {
+          const next = (side + 1) % 4;
+          const normal = [[0, -1], [1, 0], [0, 1], [-1, 0]][side];
+          if (depth(...normal) <= 0) continue;
+          const wall = shape([floor[side], floor[next], roof[next], roof[side]]);
+          face(wall, color);
+          face(wall, side % 2 ? "rgba(16,23,36,0.35)" : "rgba(16,23,36,0.55)");
+          visible.push(wall);
+        }
+        const top = shape(roof);
+        face(top, color);
+        highlight(top, i);
+        visible.push(top);
+        paths.push({i, paths: visible});
+      }
+    }
+    return (x, y) => {
+      // Canvas paths are tested in backing-store coordinates.
+      for (let index = paths.length - 1; index >= 0; --index) {
+        if (paths[index].paths.some(path => ctx.isPointInPath(path, x * dpr, y * dpr))) return paths[index].i;
+      }
+      return -1;
+    };
+  }
+
+  return { gamepad, imu, tof, toQuaternion, slerpQuat, quatDelta, euler };
 })();

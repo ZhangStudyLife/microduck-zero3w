@@ -1,3 +1,11 @@
+microduck (0.2.1) bookworm; urgency=medium
+
+  * Add SPI3-M1 CS0 board support and the VL53L8CX ranging library.
+  * Install microduck-tof, tofctl and the ToF debug view through the full package.
+  * Cover ToF driver, IPC and service recovery in CI and add board HIL metrics.
+
+ -- ZhangStudyLife <174326754+ZhangStudyLife@users.noreply.github.com>  Thu, 10 Dec 2026 00:00:00 +0800
+
 microduck (0.2.0) bookworm; urgency=medium
 
   * Establish the 0.2.0+ engineering verification framework and mandatory

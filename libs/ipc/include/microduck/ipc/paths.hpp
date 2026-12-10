@@ -1,5 +1,9 @@
 #pragma once
 
+inline constexpr char TOF_STATE_SOCK[] = "/run/microduck/tof/state.sock";
+inline constexpr char TOF_FAST_SOCK[] = "/run/microduck/tof/state-fast.sock";
+inline constexpr char TOF_CONTROL_SOCK[] = "/run/microduck/tof/control.sock";
+inline constexpr char TOF_CONFIG[] = "/etc/microduck/tof.conf";
 inline constexpr char CAM_STATE_SOCK[] = "/run/microduck/cam/state.sock";
 inline constexpr char CAM_CONTROL_SOCK[] = "/run/microduck/cam/control.sock";
 inline constexpr char CAM_STREAM_SOCK[] = "/run/microduck/cam/stream.sock";

@@ -1,0 +1,13 @@
+#!/bin/bash
+_tofctl() {
+    local cur words
+    cur=${COMP_WORDS[COMP_CWORD]}
+    case "${COMP_WORDS[1]-}" in
+        status) words='--json' ;;
+        watch) words='--ascii' ;;
+        set) words='resolution= freq_hz= spi_hz= integration_ms= sharpener_pct= target_order= ranging_mode= idle_sleep_ms= hflip= vflip= rotate_deg=' ;;
+        *) words='status watch set save scan sleep wake reset' ;;
+    esac
+    mapfile -t COMPREPLY < <(compgen -W "$words" -- "$cur")
+}
+complete -F _tofctl tofctl

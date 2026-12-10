@@ -1,0 +1,16 @@
+[Unit]
+Description=MicroDuck VL53L8CX ToF
+
+[Service]
+User=microduck
+Group=microduck
+RuntimeDirectory=microduck/tof
+RuntimeDirectoryMode=0750
+UMask=0007
+NoNewPrivileges=yes
+ExecStart=/usr/libexec/microduck/tofd
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

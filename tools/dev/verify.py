@@ -13,7 +13,7 @@ from collections import Counter
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[2]
-PYTHON_CLIS = ("daemons/cam/camctl", "daemons/gamepad/gamepadctl", "daemons/control/robotctl")
+PYTHON_CLIS = ("daemons/cam/camctl", "daemons/gamepad/gamepadctl", "daemons/control/robotctl", "daemons/tof/tofctl")
 
 
 def git_paths(*args, valid_codes=(0,)):

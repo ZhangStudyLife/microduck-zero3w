@@ -41,6 +41,7 @@ sudo sh -c 'install -d -m 0755 /etc/apt/keyrings && curl -fsSL https://zhangstud
 | --- | --- | :---: | --- |
 | `microduck-cam` | IMX219 摄像头采集与硬件编码 | 是 | [摄像头](daemons/cam/README.md) |
 | `microduck-imu` | AT32 串口 IMU 遥测与校准 | 是 | [网页与 IMU 接口](daemons/view/README.md) |
+| `microduck-tof` | VL53L8CX SPI 8×8 / 4×4 测距与热插拔 | 是 | [`tofctl` 与接线说明](daemons/tof/README.md) |
 | `microduck-gamepad` | 蓝牙手柄读取与振动 | 是 | [蓝牙手柄](daemons/gamepad/README.md) |
 | `microduck-voice` | 本地语音唤醒与识别 | 是 | [语音服务](daemons/voice/README.md) |
 | `microduck-view` | 8080 端口网页调试台 | 是 | [网页调试台](daemons/view/README.md) |

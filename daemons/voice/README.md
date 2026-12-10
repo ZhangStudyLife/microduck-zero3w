@@ -3,11 +3,11 @@
 运行在 Zero 3W 上的语音守护进程 `fridayd`（配客户端 `fridayctl`），负责两件事：
 
 1. **本地低功耗语音唤醒**：常驻监听麦克风，没叫醒不联网不花钱。
-2. **唤醒后语音识别**：默认内置轻量中英双语离线流式识别模型（`cpu-zipformer-small`），开机断网即可使用；也可配置豆包/阿里云等云端流式 ASR，或按需下载其他本地离线识别模型切换与做 A/B 对比。
+2. **唤醒后语音识别**：默认使用豆包流式 ASR，配置云端凭据后即可识别。`microduck-asr-default` 提供轻量中英双语离线模型 `cpu-zipformer-small`，可在网页中手动选择，启用后支持断网识别。
 
 ## 配置与启动
 
-装完软件后 `microduck-voice.service` 默认开机自启，默认配置在 `/etc/microduck/voice.conf`（默认用 `sherpa-zhen-c16-int8` 中英双语唤醒 + `cpu-zipformer-small` 本地离线识别）。
+装完软件后 `microduck-voice.service` 默认开机自启。deb 随包安装的 `/etc/microduck/voice.conf` 启用 `sherpa-zhen-c16-int8` 中英双语唤醒，默认关闭离线 ASR，主识别引擎为 `doubao-2.0`。
 
 - **配置豆包云端密钥**：参考 `/etc/microduck/secrets.env.example` 创建 `/etc/microduck/secrets.env`（属主 `root:root`，权限 `0600`），写入 `DOUBAO_API_KEY=...`，改完重启服务：
   ```sh

@@ -1,4 +1,5 @@
 #include <microduck/at32_imu.hpp>
+#include <microduck/tof.hpp>
 
 #include "controls.hpp"
 #include "json_strings.hpp"
@@ -222,6 +223,36 @@ void fuzz_config() {
     }
 }
 
+void fuzz_tof() {
+    using namespace microduck::tof;
+    std::mt19937 rng(0x544f4601);
+    const std::array<std::string_view, 12> fields{
+        "resolution", "freq_hz", "spi_hz", "integration_ms", "sharpener_pct", "target_order",
+        "ranging_mode", "idle_sleep_ms", "hflip", "vflip", "rotate_deg", "device",
+    };
+    for (int round = 0; round < rounds; ++round) {
+        TofConfig config;
+        const auto field = fields[rng() % fields.size()];
+        const auto value = round % 2 ? random_text(rng, 128) : std::to_string(static_cast<int>(rng() % 1500) - 100);
+        const auto input = std::string(field) + "=" + value;
+        const auto original = TofSettings::serialize(config);
+        if (TofSettings::apply(config, input, true)) {
+            TofConfig restored;
+            const auto serialized = TofSettings::serialize(config);
+            assert(TofSettings::valid(config) && TofSettings::apply(restored, serialized, true));
+            assert(TofSettings::serialize(restored) == serialized);
+        } else {
+            assert(TofSettings::serialize(config) == original);
+        }
+        TofFrame frame{};
+        frame.resolution = round % 2 ? 16 : 64;
+        frame.seq = rng();
+        auto wire = TofBinaryPacket::encode(frame);
+        wire.bytes[rng() % wire.size] ^= 1u << (rng() % 8);
+        assert(!TofBinaryPacket::decode(wire.bytes.data(), wire.size, frame));
+    }
+}
+
 void fuzz_audio() {
     std::mt19937 rng(0x41554449);
     SoftAgc agc;
@@ -264,6 +295,7 @@ int main(int argc, char** argv) {
     else if (scenario == "speech-json") fuzz_speech_json();
     else if (scenario == "config-parsers") fuzz_config();
     else if (scenario == "audio-fe") fuzz_audio();
+    else if (scenario == "tof-config") fuzz_tof();
     else {
         std::fprintf(stderr, "Unknown fuzz scenario: %s\n", argc > 1 ? argv[1] : "(missing)");
         return 2;
