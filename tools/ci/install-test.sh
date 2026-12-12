@@ -147,6 +147,7 @@ bash -c '
     check_comp camctl h265 camctl set --codec h2
     check_comp tofctl wake tofctl wak
     check_comp fridayctl watch fridayctl wa
+    check_comp fridayctl vad fridayctl va
     check_comp robotctl right_ankle robotctl joint status right_a
     check_comp microduck-selftest --offline microduck-selftest --o
     check_comp microduck-asr-model cpu-paraformer microduck-asr-model cpu-p

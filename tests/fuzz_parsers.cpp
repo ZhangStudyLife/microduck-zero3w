@@ -166,6 +166,11 @@ void fuzz_config() {
     const std::array<std::string_view, 11> keys{
         "width", "height", "fps", "bitrate_kbps", "quality", "gop", "codec", "hflip", "vflip", "unknown", "",
     };
+    const std::array<std::pair<std::string_view, std::string_view>, 7> vad_fields{{
+        {"vad_enabled", "false"}, {"vad_preroll_ms", "500"}, {"vad_hangover_ms", "1900"},
+        {"vad_enter_frames", "4"}, {"vad_snr_enter", "4.125"}, {"vad_snr_exit", "2.487"},
+        {"vad_min_rms", "0.0051"},
+    }};
     for (int round = 0; round < rounds; ++round) {
         const auto raw = random_text(rng, 192);
         const auto number = round % 3 == 0 ? raw : round % 5 == 0 ? std::string(256, '9')
@@ -208,8 +213,26 @@ void fuzz_config() {
         apply_kv(values, config, kws, fe, error);
         if (!error.empty()) assert(config_json(config) == original);
         else {
-            assert(config.kws.threads >= 1 && config.kws.threads <= 4);
+            assert(config.kws.threads == 1 && config.asr_threads == 1);
             assert(config.fe.gain >= 1.0f && config.fe.gain <= 64.0f);
+        }
+        const auto& [vad_key, vad_valid] = vad_fields[rng() % vad_fields.size()];
+        const auto vad_value = round % 3 == 0 ? string(vad_valid) : number;
+        const auto vad_json = "{" + quote(string(vad_key)) + ":" + quote(vad_value) + "}";
+        const auto before = config_json(config);
+        error.clear();
+        apply_kv(parse_flat_json(vad_json), config, kws, fe, error);
+        if (!error.empty()) {
+            assert(config_json(config) == before);
+        } else {
+            assert(config.vad.preroll_ms >= 200 && config.vad.preroll_ms <= 1000);
+            assert(config.vad.hangover_ms >= 300 && config.vad.hangover_ms <= 5000);
+            assert(config.vad.enter_frames >= 1 && config.vad.enter_frames <= 10);
+            assert(config.vad.snr_exit <= config.vad.snr_enter);
+            assert(config.vad.min_rms >= 0.0001f && config.vad.min_rms <= 1.f);
+            Options reloaded;
+            apply_kv(parse_flat_json(config_json(config)), reloaded, kws, fe, error);
+            assert(error.empty() && reloaded.vad == config.vad);
         }
         std::string stripped;
         const auto transcript = round % 3 == 0 ? "Hey, Friday. " + raw

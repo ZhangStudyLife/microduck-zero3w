@@ -6,7 +6,7 @@ _fridayctl() {
     prev=${COMP_WORDS[COMP_CWORD - 1]}
 
     if ((COMP_CWORD == 1)); then
-        mapfile -t COMPREPLY < <(compgen -W 'watch status wake stop quit' -- "$cur")
+        mapfile -t COMPREPLY < <(compgen -W 'watch vad status wake stop quit' -- "$cur")
     elif [[ $prev == --sock ]]; then
         compopt -o filenames 2>/dev/null || true
         mapfile -t COMPREPLY < <(compgen -f -- "$cur")

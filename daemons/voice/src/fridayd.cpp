@@ -2,6 +2,7 @@
 #include "audio_fe.hpp"
 #include "audio_queue.hpp"
 #include "ipc.hpp"
+#include "kws_audio_gate.hpp"
 #include "voice_logic.hpp"
 #include <microduck/mic.hpp>
 #include <microduck/speaker.hpp>
@@ -259,6 +260,8 @@ Options parse(int argc, char** argv) {
     if (i < argc && argv[i][0] != '-') o.kws.engine = argv[i++];
     else if (o.bench) throw std::runtime_error("bench requires ENGINE");
     if (o.bench) { o.fe.gain = 1; o.fe.agc = false; }
+    std::optional<bool> vad_override;
+    bool explicit_config = false;
     while (i < argc) {
         string key = argv[i++];
         if (o.bench && key.compare(0, 2, "--") != 0) { o.files.push_back(key); continue; }
@@ -284,7 +287,8 @@ Options parse(int argc, char** argv) {
         else if (key == "--thresh") o.kws.threshold = number();
         else if (key == "--boost") o.kws.boost = number();
         else if (key == "--cons") o.kws.cons_frames = integer(1, INT_MAX);
-        else if (key == "--threads") o.kws.threads = integer(1, INT_MAX);
+        else if (key == "--threads") o.kws.threads = integer(1, 1);
+        else if (key == "--vad") vad_override = integer(0, 1) != 0;
         else if (!o.bench && key == "--verify") o.verify = integer(0, 1);
         else if (!o.bench && key == "--ding") o.ding = integer(0, 1);
         else if (!o.bench && key == "--preroll") o.preroll = integer(0, INT_MAX);
@@ -294,10 +298,16 @@ Options parse(int argc, char** argv) {
         else if (!o.bench && key == "--card") o.card = v;
         else if (!o.bench && key == "--asr") o.asr_primary = v;
         else if (!o.bench && key == "--asr-models") o.asr_models_dir = v;
-        else if (!o.bench && key == "--config") o.config_path = v;
+        else if (key == "--config") { o.config_path = v; explicit_config = true; }
         else throw std::runtime_error("unknown option: " + key);
     }
     if (!o.bench) load_config_file(o.config_path, o);
+    else if (explicit_config) {
+        Options file_options;
+        load_config_file(o.config_path, file_options);
+        o.vad = file_options.vad;
+    }
+    if (vad_override) o.vad.enabled = *vad_override;
     if (o.bench && o.files.empty()) throw std::runtime_error("bench requires WAV files");
     return o;
 }
@@ -360,6 +370,10 @@ int bench(const Options& o, KwsEngine& kws) {
         Wav wav(file);
         kws.reset();
         SoftAgc agc(o.fe);
+        PreRollRing ring;
+        KwsAudioGate audio_gate(o.vad);
+        auto generation = audio_gate.generation();
+        bool prime = true;
         uint64_t length = (wav.frames * 16000 + wav.rate - 1) / wav.rate;
         float a = wav.frames ? wav.sample() : 0, b = wav.frames > 1 ? wav.sample() : a;
         uint64_t source = 0, pos = 0;
@@ -380,17 +394,32 @@ int bench(const Options& o, KwsEngine& kws) {
             }
             int16_t pcm[320];
             agc.process(block, pcm, n);
-            KwsHit hit;
-            float p;
-            auto start = Clock::now();
-            bool detected = kws.feed(pcm, n, hit, &p);
-            inf += std::chrono::duration<double>(Clock::now() - start).count();
             pos += n;
-            peak = std::max(peak, p);
-            if (detected) {
-                if (!hits) { first = pos / 16; kw = hit.keyword; }
-                ++hits;
+            const auto start = Clock::now();
+            ring.push(pcm, n);
+            audio_gate.frame(block, n, pos);
+            const auto reset_if_needed = [&] {
+                if (generation == audio_gate.generation()) return;
+                kws.reset();
+                generation = audio_gate.generation();
+                prime = true;
+            };
+            reset_if_needed();
+            while (const auto count = audio_gate.read(ring, pcm, VadGate::frame_size)) {
+                reset_if_needed();
+                if (prime) {
+                    kws.prime_silence(audio_gate.stream_offset(count));
+                    prime = false;
+                }
+                KwsHit hit;
+                float p;
+                if (kws.feed(pcm, count, hit, &p)) {
+                    if (!hits) { first = pos / 16; kw = hit.keyword; }
+                    ++hits;
+                }
+                peak = std::max(peak, p);
             }
+            inf += std::chrono::duration<double>(Clock::now() - start).count();
         }
         double sec = double(wav.frames) / wav.rate;
         std::printf("FILE=%s DUR_MS=%.0f HITS=%d FIRST_MS=%lld PEAK=%.3f KW=%s INF_MS=%.1f RTF=%.4f\n",
@@ -949,15 +978,28 @@ int live(Options& o, KwsEngine& kws) {
     std::signal(SIGTERM, interrupt);
 
     PreRollRing ring;
+    KwsAudioGate audio_gate(o.vad);
     std::mutex gate, kws_mutex, fe_mutex;
+    std::condition_variable kws_ready, wake_ready;
     std::optional<Wake> pending;
-    bool armed = true, kws_resync = true;
+    bool armed = true, kws_loading = false;
+    std::uint64_t kws_frames = 0;
     bool fe_dirty = false;
     AudioFeConfig fe_pending = o.fe;
     std::atomic<bool> running{true}, capture_failed{false};
     std::atomic<int64_t> last_voice{0}, mute_until{0};
     std::atomic<int> live_rms_x1000{0}, live_gain_x100{int(o.fe.gain * 100)};
     std::atomic<int> kws_peak_x1000{0};
+    const auto initial_generation = audio_gate.generation();
+
+    auto stop_threads = [&] {
+        {
+            std::lock_guard lock(gate);
+            running = false;
+        }
+        kws_ready.notify_one();
+        wake_ready.notify_one();
+    };
 
     auto audio = std::thread([&] {
         try {
@@ -979,67 +1021,87 @@ int live(Options& o, KwsEngine& kws) {
                 decimate_48k_to_16k(raw, mono, 320);
                 agc.process(mono, pcm, 320, &rms);
                 auto now = now_ms();
-                bool muted = now < mute_until.load();
-                if (muted) std::fill_n(pcm, 320, 0);
-                else if (rms > 0.045f) last_voice = now;
-                ring.push(pcm, 320);
+                bool notify = false;
+                {
+                    std::lock_guard lock(gate);
+                    const bool muted = now < mute_until.load();
+                    if (muted) std::fill_n(pcm, 320, 0);
+                    else if (rms > 0.045f) last_voice = now;
+                    ring.push(pcm, 320);
+                    const auto end = ring.write_seq();
+                    notify = armed && !muted ? audio_gate.frame(mono, 320, end) : audio_gate.suspend(end);
+                }
+                if (notify) kws_ready.notify_one();
                 live_rms_x1000 = std::lround(rms * 1000);
                 live_gain_x100 = std::lround(agc.current_gain() * 100);
             }
         } catch (const std::exception& e) {
             std::fprintf(stderr, "capture: %s\n", e.what());
             capture_failed = true;
+            stop_threads();
         }
     });
     struct Join {
-        std::atomic<bool>& run; std::thread& thread;
-        ~Join() { run = false; thread.join(); }
-    } join{running, audio};
+        decltype(stop_threads)& stop;
+        std::thread& thread;
+        ~Join() { stop(); thread.join(); }
+    } join{stop_threads, audio};
 
     std::thread kws_thread([&] {
-        uint64_t kws_cursor = 0;
-        int16_t buf[320];
+        auto seen_generation = initial_generation;
+        bool prime = true;
+        int16_t buf[VadGate::frame_size];
+        auto can_feed = [&] { return armed && now_ms() >= mute_until.load() && audio_gate.ready(); };
         try {
-            while (running) {
+            while (true) {
                 {
-                    std::unique_lock engine_lock(kws_mutex);
                     std::unique_lock lock(gate);
-                    if (kws_resync || !armed || now_ms() < mute_until.load()) {
-                        kws_cursor = ring.write_seq();
-                        kws_resync = false;
-                    }
-                    if (armed && now_ms() >= mute_until.load()) {
-                        size_t n = ring.read_from(kws_cursor, buf, 320);
-                        if (n) {
-                            lock.unlock();
-                            KwsHit hit;
-                            float peak = 0.0f;
-                            if (kws.feed(buf, n, hit, &peak)) {
-                                int px = std::lround(hit.score * 1000);
-                                int cur = kws_peak_x1000.load();
-                                while (px > cur && !kws_peak_x1000.compare_exchange_weak(cur, px)) {}
-                                lock.lock();
-                                if (armed) {
-                                    pending = Wake{kws_cursor, now_ms(), std::move(hit), false};
-                                    armed = false;
-                                }
-                            } else {
-                                int px = std::lround(peak * 1000);
-                                int cur = kws_peak_x1000.load();
-                                while (px > cur && !kws_peak_x1000.compare_exchange_weak(cur, px)) {}
-                            }
-                            continue;
-                        }
-                    }
+                    kws_ready.wait(lock, [&] {
+                        return !running || (!kws_loading && (seen_generation != audio_gate.generation() || can_feed()));
+                    });
+                    if (!running) break;
                 }
-                std::this_thread::sleep_for(10ms);
+                std::lock_guard engine_lock(kws_mutex);
+                std::unique_lock lock(gate);
+                if (!running || kws_loading) continue;
+                const auto n = can_feed() ? audio_gate.read(ring, buf, VadGate::frame_size) : 0;
+                const auto generation = audio_gate.generation();
+                const auto fed_end = audio_gate.cursor();
+                const auto offset = audio_gate.stream_offset(n);
+                lock.unlock();
+                if (seen_generation != generation) {
+                    kws.reset();
+                    seen_generation = generation;
+                    prime = true;
+                }
+                if (!n) continue;
+                if (prime) {
+                    kws.prime_silence(offset);
+                    prime = false;
+                }
+
+                KwsHit hit;
+                float peak = 0.0f;
+                const bool detected = kws.feed(buf, n, hit, &peak);
+                lock.lock();
+                ++kws_frames;
+                if (!armed || generation != audio_gate.generation() || now_ms() < mute_until.load()) continue;
+                const int px = std::lround((detected ? hit.score : peak) * 1000);
+                int cur = kws_peak_x1000.load();
+                while (px > cur && !kws_peak_x1000.compare_exchange_weak(cur, px)) {}
+                if (detected) {
+                    pending = Wake{fed_end, now_ms(), std::move(hit), false};
+                    armed = false;
+                    wake_ready.notify_one();
+                }
             }
         } catch (const std::exception& e) {
             std::fprintf(stderr, "kws: %s\n", e.what());
             capture_failed = true;
+            stop_threads();
         }
     });
-    Join kws_join{running, kws_thread};
+    Join kws_join{stop_threads, kws_thread};
 
     SessionTracker primary_tr, secondary_tr;
     AsrSlot primary_asr, secondary_asr;
@@ -1119,13 +1181,34 @@ int live(Options& o, KwsEngine& kws) {
     auto is_connecting = [&] {
         return state != IDLE && !session_active && !finishing && network.valid();
     };
+    auto vad_fields = [&] {
+        VadSnapshot vad{};
+        std::uint64_t processed;
+        {
+            std::lock_guard lock(gate);
+            vad = audio_gate.snapshot(!armed || now_ms() < mute_until.load());
+            processed = kws_frames;
+        }
+        auto db = [](float rms) { return std::to_string(20 * std::log10(std::max(rms, 1e-6f))); };
+        string fields = "\"vad_state\":" + quote(vad.state) +
+                        ",\"vad_remaining_ms\":" + std::to_string(vad.remaining_ms) +
+                        ",\"vad_triggers\":" + std::to_string(vad.triggers) +
+                        ",\"kws_frames\":" + std::to_string(processed);
+        if (vad.noise > 0) {
+            fields += ",\"vad_dbfs\":" + db(vad.rms) + ",\"vad_noise_dbfs\":" + db(vad.noise) +
+                      ",\"vad_ratio\":" + std::to_string(vad.rms / vad.noise);
+        } else {
+            fields += R"(,"vad_dbfs":null,"vad_noise_dbfs":null,"vad_ratio":null)";
+        }
+        return fields;
+    };
     auto status_payload = [&] {
         double rms_db = 20 * std::log10(live_rms_x1000.load() / 1000.0 + 1e-6);
         bool verify_eff = o.verify && o.asr_primary == "doubao-2.0";
         auto pi = primary_asr.load_info();
         auto si = secondary_asr.load_info();
         auto ki = kws_load_info();
-        return "\"state\":" + quote(state_names[state]) +
+        return vad_fields() + ",\"state\":" + quote(state_names[state]) +
                ",\"connecting\":" + string(is_connecting() ? "true" : "false") +
                ",\"verify_effective\":" + string(verify_eff ? "true" : "false") +
                ",\"kws_load\":" + load_info_json(ki) +
@@ -1179,19 +1262,13 @@ int live(Options& o, KwsEngine& kws) {
             primary_asr.abort_session();
             secondary_asr.abort_session();
         }
-        if (!kws_reload.valid()) {
-            std::lock_guard engine_lock(kws_mutex);
-            std::lock_guard lock(gate);
-            kws.reset();
-            pending.reset();
-            kws_resync = true;
-            armed = true;
-        } else {
+        {
             std::lock_guard lock(gate);
             pending.reset();
-            kws_resync = true;
-            armed = false;
+            audio_gate.reset(ring.write_seq());
+            armed = !kws_loading;
         }
+        kws_ready.notify_one();
         transition(IDLE, ",\"reason\":" + quote(reason));
     };
     auto accept = [&](const string& stripped) {
@@ -1339,9 +1416,11 @@ int live(Options& o, KwsEngine& kws) {
             }
             {
                 std::lock_guard lock(gate);
-                kws_resync = true;
+                kws_loading = false;
+                audio_gate.reset(ring.write_seq());
                 armed = (state == IDLE);
             }
+            kws_ready.notify_one();
         }
         if (load_changed) {
             ipc.broadcast("{\"ts\":" + std::to_string(now_ms()) + ",\"ev\":\"status\"," + status_payload() + "}");
@@ -1402,6 +1481,7 @@ int live(Options& o, KwsEngine& kws) {
                     }
                     {
                         std::lock_guard lock(gate);
+                        kws_loading = true;
                         armed = false;
                         pending.reset();
                     }
@@ -1415,7 +1495,7 @@ int live(Options& o, KwsEngine& kws) {
                         kws.close();
                         ::malloc_trim(0);
                         bool ok = kws.open(next_kws);
-                        if (!ok) kws.open(prev_kws);
+                        if (!ok && !kws.open(prev_kws)) throw std::runtime_error("cannot restore previous KWS engine");
                         return std::make_pair(ok, now_ms() - t0);
                     });
                 }
@@ -1423,6 +1503,17 @@ int live(Options& o, KwsEngine& kws) {
                     std::lock_guard lock(fe_mutex);
                     fe_pending = next.fe;
                     fe_dirty = true;
+                }
+                if (!(next.vad == o.vad)) {
+                    {
+                        std::lock_guard lock(gate);
+                        audio_gate.set_config(next.vad, ring.write_seq());
+                        if (state == IDLE) {
+                            pending.reset();
+                            armed = !kws_loading;
+                        }
+                    }
+                    kws_ready.notify_one();
                 }
                 if (state != IDLE) idle("config_changed");
                 o = std::move(next);
@@ -1438,7 +1529,7 @@ int live(Options& o, KwsEngine& kws) {
                 log_ev(ok ? "info" : "error", "SYS", ok ? ("配置已保存到 " + o.config_path) : "保存配置失败");
             } else if (cmd == "quit") {
                 ipc.send_line(fd, "{\"ev\":\"quit\",\"ok\":true}");
-                running = false;
+                stop_threads();
             } else if (cmd == "stop") {
                 ipc.send_line(fd, "{\"ev\":\"stop\",\"ok\":true}");
                 if (state != IDLE) idle("stop");
@@ -1460,7 +1551,7 @@ int live(Options& o, KwsEngine& kws) {
         if (!running || interrupted) break;
 
         auto now = now_ms();
-        if (now - last_telemetry >= 120) {
+        if (ipc.has_clients() && now - last_telemetry >= 120) {
             last_telemetry = now;
             double rms_db = 20 * std::log10(live_rms_x1000.load() / 1000.0 + 1e-6);
             int peak_x = kws_peak_x1000.exchange(0);
@@ -1471,14 +1562,15 @@ int live(Options& o, KwsEngine& kws) {
             int tn = std::snprintf(
                 tbuf, sizeof(tbuf),
                 "{\"ts\":%lld,\"ev\":\"telemetry\",\"state\":%s,\"connecting\":%s,\"rms_db\":%.1f,\"kws_score\":%.3f,\"gain\":%.1f,"
-                "\"k_load\":%s,\"k_load_ms\":%lld,\"p_load\":%s,\"p_load_ms\":%lld,\"s_load\":%s,\"s_load_ms\":%lld}",
+                "\"k_load\":%s,\"k_load_ms\":%lld,\"p_load\":%s,\"p_load_ms\":%lld,\"s_load\":%s,\"s_load_ms\":%lld,",
                 static_cast<long long>(now), quote(state_names[state]).c_str(),
                 is_connecting() ? "true" : "false",
                 rms_db, peak_x / 1000.0, live_gain_x100.load() / 100.0,
                 quote(ki.state).c_str(), static_cast<long long>(ki.state == "loading" ? ki.elapsed_ms : ki.load_ms),
                 quote(pi.state).c_str(), static_cast<long long>(pi.state == "loading" ? pi.elapsed_ms : pi.load_ms),
                 quote(si.state).c_str(), static_cast<long long>(si.state == "loading" ? si.elapsed_ms : si.load_ms));
-            if (tn > 0) ipc.broadcast(string(tbuf, static_cast<size_t>(tn)));
+            if (tn > 0 && static_cast<size_t>(tn) < sizeof(tbuf))
+                ipc.broadcast(string(tbuf, static_cast<size_t>(tn)) + vad_fields() + "}");
         }
 
         std::optional<Wake> next;
@@ -1490,9 +1582,12 @@ int live(Options& o, KwsEngine& kws) {
                     last_preload_warn = now_ms();
                     log_ev("warn", "ASR", why);
                 }
-                std::lock_guard lock(gate);
-                kws_resync = true;
-                armed = true;
+                {
+                    std::lock_guard lock(gate);
+                    audio_gate.reset(ring.write_seq());
+                    armed = !kws_loading;
+                }
+                kws_ready.notify_one();
             } else {
                 wake = std::move(*next);
                 session_verify = o.verify && !wake.manual && o.asr_primary == "doubao-2.0";
@@ -1613,9 +1708,10 @@ int live(Options& o, KwsEngine& kws) {
                 }
             }
         }
-        std::this_thread::sleep_for(10ms);
+        std::unique_lock lock(gate);
+        wake_ready.wait_for(lock, 10ms, [&] { return !running || (pending && !network.valid()); });
     }
-    running = false;
+    stop_threads();
     if (kws_reload.valid()) kws_reload.get();
     if (network.valid()) network.get();
     primary_asr.close_all();
