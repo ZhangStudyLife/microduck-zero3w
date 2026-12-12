@@ -12,6 +12,7 @@
 #include <cassert>
 #include <cerrno>
 #include <chrono>
+#include <poll.h>
 #include <pty.h>
 #include <string_view>
 #include <sys/mman.h>
@@ -113,6 +114,7 @@ struct Pty {
 static void imu_serial() {
     Pty pty;
     At32Imu imu;
+    assert(!imu.received_bytes());
     assert(imu.open(pty.path));
     const std::array<uint8_t, 28> good{0xa5,0x5a,1,18,17,0,0,0,0xd2,4,0,0,1,1,0,0,
         0xc0,0x3f,0,0,0,0xc0,0,0,0x40,0x40,9,0x1d};
@@ -138,6 +140,19 @@ static void imu_serial() {
     reject_then_recover(19, 1, 0xfd9f); // Extra byte after the group.
     reject_then_recover(6, 0x00, 0x1868);
     reject_then_recover(6, 0x10, 0x0a59);
+
+    // Discard bytes both in the serial driver's input queue and in the frame parser.
+    At32ImuState fresh{};
+    assert(write(pty.master, good.data(), 7) == 7);
+    assert(!imu.read(fresh, 20) && errno == ETIMEDOUT);
+    assert(write(pty.master, good.data() + 7, good.size() - 7) == sizeof(good) - 7);
+    assert(write(pty.master, good.data(), good.size()) == sizeof(good));
+    pollfd queued{imu.native_handle(), POLLIN, 0};
+    assert(poll(&queued, 1, 200) == 1 && (queued.revents & POLLIN));
+    assert(imu.discard_input());
+    assert(!imu.read(fresh, 20) && errno == ETIMEDOUT);
+    assert(write(pty.master, good.data(), good.size()) == sizeof(good));
+    assert(imu.read(fresh, 200) && fresh.seq == 17);
 
     // Capture the actual request and echo its sequence into a checksum-valid reply.
     auto wire_crc = [](const uint8_t* bytes, std::size_t count) {

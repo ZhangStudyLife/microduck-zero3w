@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstring>
 #include <fcntl.h>
+#include <linux/serial.h>
 #include <poll.h>
 #include <sys/file.h>
 #include <sys/ioctl.h>
@@ -183,6 +184,18 @@ void At32Imu::close() {
     baud_ = 0;
     pending_ = 0;
     errno = saved;
+}
+
+bool At32Imu::discard_input() {
+    if (ioctl(fd_, TCFLSH, TCIFLUSH) < 0) return false;
+    pending_ = 0;
+    return true;
+}
+
+std::optional<std::uint32_t> At32Imu::received_bytes() const {
+    serial_icounter_struct counters{};
+    if (ioctl(fd_, TIOCGICOUNT, &counters) < 0) return std::nullopt;
+    return static_cast<std::uint32_t>(counters.rx);
 }
 
 bool At32Imu::read(At32ImuState& state, int timeout_ms) {
