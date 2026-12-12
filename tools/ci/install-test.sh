@@ -60,7 +60,9 @@ install_version() {
         project+=("$name")
         args+=("$name=$v")
     done
-    apt-get install -y --no-install-recommends --allow-downgrades "$@" "${args[@]}"
+    # Keep local calibration when package defaults change. Never let dpkg read the test script.
+    apt-get -o Dpkg::Options::=--force-confold install -y --no-install-recommends \
+        --allow-downgrades "$@" "${args[@]}" </dev/null
     for name in "${project[@]}"; do
         test "$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$name")" = "installed $v"
     done
