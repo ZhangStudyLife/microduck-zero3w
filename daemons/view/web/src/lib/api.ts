@@ -1,4 +1,5 @@
 import { useEffect, useRef } from 'react'
+import { pageId, usePageReady } from './presence'
 
 export type ModuleName = 'gamepad' | 'imu' | 'cam' | 'voice' | 'tof'
 
@@ -83,10 +84,11 @@ export function useModuleStream<T = Record<string, unknown>>(
   onPacket: (packet: T) => void,
 ) {
   const onPacketRef = useRef(onPacket)
+  const ready = usePageReady()
   onPacketRef.current = onPacket
 
   useEffect(() => {
-    if (!active) return
+    if (!active || !ready) return
     let source: EventSource | null = null
     let watchdog = 0
     let lastPacket = performance.now()
@@ -107,7 +109,7 @@ export function useModuleStream<T = Record<string, unknown>>(
       teardown()
       if (disposed || document.hidden) return
       lastPacket = performance.now()
-      const current = new EventSource(`/api/events?module=${module}`)
+      const current = new EventSource(`/api/events?module=${module}&page=${pageId}`)
       source = current
       current.onmessage = (event) => {
         if (source !== current || disposed) return
@@ -133,25 +135,19 @@ export function useModuleStream<T = Record<string, unknown>>(
 
     const onVisibility = () => {
       if (document.hidden) teardown()
-      else start()
-    }
-    const onPageShow = (e: PageTransitionEvent) => {
-      if (e.persisted) start()
     }
 
     start()
     document.addEventListener('visibilitychange', onVisibility)
     window.addEventListener('pagehide', teardown)
-    window.addEventListener('pageshow', onPageShow)
 
     return () => {
       disposed = true
       teardown()
       document.removeEventListener('visibilitychange', onVisibility)
       window.removeEventListener('pagehide', teardown)
-      window.removeEventListener('pageshow', onPageShow)
     }
-  }, [module, active])
+  }, [module, active, ready])
 }
 
 export function formatFixed(value: number | undefined | null, digits = 3): string {

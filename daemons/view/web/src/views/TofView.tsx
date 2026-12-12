@@ -10,6 +10,8 @@ import { RangeSlider } from '@/components/liquid-glass/controls/RangeSlider'
 import { Switch } from '@/components/liquid-glass/controls/Switch'
 import { FieldInput, FieldSelect } from '@/components/FormField'
 import { postCommand, useModuleStream, type NoticeState } from '@/lib/api'
+import { firstFrame } from '@/lib/timing'
+import { usePageReady } from '@/lib/presence'
 import {
   CheckIcon,
   Cube3DIcon,
@@ -91,6 +93,7 @@ const STATE_NAMES: Record<string, string> = {
   debouncing: '确认接入',
   offline: '服务离线',
   unavailable: '服务离线',
+  error: '硬件异常',
 }
 
 const STATUS_NAMES: Record<number, string> = {
@@ -121,6 +124,7 @@ type TofViewProps = {
 }
 
 export function TofView({ active, theme, onLinkStatus }: TofViewProps) {
+  const ready = usePageReady()
   const [tofState, setTofState] = useState<TofPacket>({ state: 'unavailable' })
   const [draft, setDraft] = useState<TofDraft>(DEFAULT_DRAFT)
   const [dirty, setDirty] = useState(false)
@@ -195,12 +199,18 @@ export function TofView({ active, theme, onLinkStatus }: TofViewProps) {
         pitch: pitchRef.current,
         levels: levelsRef.current,
       })
+      if (s.valid && s.state === 'ranging') firstFrame('tof')
       if (moving) scheduleDraw()
     })
   }, [active])
 
   const applyServerState = useCallback(
     (next: TofPacket) => {
+      const maxAge = Math.max(200, 2000 / (next.freq_hz || 15))
+      const age = next.age_ms ?? -1
+      if (next.valid && (age < 0 || age > maxAge || next.state !== 'ranging')) {
+        next = { ...next, valid: false, distance_mm: [] }
+      }
       const prev = stateRef.current
       if (prev.grid !== next.grid || !next.valid) {
         lockedRef.current = false
@@ -212,8 +222,9 @@ export function TofView({ active, theme, onLinkStatus }: TofViewProps) {
       stateRef.current = next
       setTofState(next)
 
-      const label = STATE_NAMES[next.state || ''] || '等待状态'
-      onLinkStatus(label, next.state === 'ranging')
+      const waiting = next.state === 'ranging' && !next.valid
+      const label = waiting ? '等待有效帧' : STATE_NAMES[next.state || ''] || '等待状态'
+      onLinkStatus(label, next.state === 'ranging' && !!next.valid)
 
       if (!dirtyRef.current && !busyRef.current && next.resolution) {
         const maxFreq = next.resolution === 64 ? 15 : 60
@@ -239,16 +250,19 @@ export function TofView({ active, theme, onLinkStatus }: TofViewProps) {
   useModuleStream<TofPacket>('tof', active, applyServerState)
 
   useEffect(() => {
-    if (!active) {
+    if (!active || !ready) {
       if (rafRef.current) {
         cancelAnimationFrame(rafRef.current)
         rafRef.current = 0
       }
       dragRef.current = null
+      levelsRef.current = []
+      setTofState({ state: 'unavailable' })
+      if (canvasRef.current) canvasRef.current.width = canvasRef.current.width
       return
     }
     scheduleDraw()
-  }, [active, mode, scaleMax, showNumbers, probe, theme, scheduleDraw])
+  }, [active, ready, mode, scaleMax, showNumbers, probe, theme, scheduleDraw])
 
   useEffect(() => {
     const canvas = canvasRef.current

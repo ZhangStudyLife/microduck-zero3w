@@ -25,6 +25,8 @@
 
 namespace {
 constexpr int64_t second = 1000000000;
+// Leave time for the capture and encoder shutdown within the two-second idle budget.
+constexpr int64_t idle_grace_ns = 1900 * (second / 1000);
 constexpr char ok[] = R"({"ok":true})";
 constexpr char invalid[] = R"({"ok":false,"error":"arguments"})";
 
@@ -117,13 +119,14 @@ private:
 
     Cam cam_;
     MppEnc enc_;
-    MppEncConfig config_{1280, 720, 0, 0, 30, 2000, 75, 30, CamCodec::H264, false, false};
+    MppEncConfig config_{1920, 1080, 0, 0, 30, 2000, 75, 30, CamCodec::H264, false, false};
     int states_ = endpoint(SOCK_SEQPACKET, CAM_STATE_SOCK);
     int control_ = endpoint(SOCK_DGRAM, CAM_CONTROL_SOCK);
     int streams_ = endpoint(SOCK_SEQPACKET, CAM_STREAM_SOCK);
+    int warm_ = endpoint(SOCK_SEQPACKET, CAM_WARM_SOCK);
     int ring_ = -1;
     uint8_t* data_{};
-    std::vector<int> watchers_, viewers_;
+    std::vector<int> watchers_, viewers_, warmers_;
     std::string state_ = "idle", error_ = "-";
     bool changed_ = true;
     uint32_t generation_ = 1;
@@ -151,6 +154,8 @@ bool CameraService::failed(const char* op) {
     std::cerr << "camd: " << error_ << '\n';
     for (int fd : viewers_) close(fd);
     viewers_.clear();
+    for (int fd : warmers_) close(fd);
+    warmers_.clear();
     return false;
 }
 
@@ -169,7 +174,7 @@ bool CameraService::start() {
         if (!enc_.import_dmabuf(i, b.dmabuf_fd, b.size)) return failed("MPP import");
     }
     if (!cam_.start()) return failed("stream on");
-    state_ = "streaming";
+    state_ = "warming";
     error_ = "-";
     changed_ = true;
     return true;
@@ -202,6 +207,10 @@ void CameraService::capture() {
         return;
     }
     const auto now = now_ns();
+    if (!frame.damaged && state_ == "warming") {
+        state_ = "ready";
+        changed_ = true;
+    }
     if (frame.damaged || viewers_.empty() || (config_.fps < 30 && now < next_encode_)) {
         if (frame.damaged) ++dropped_;
         if (!cam_.release(frame)) failed("release");
@@ -248,8 +257,11 @@ std::string CameraService::status() {
     const bool running = cam_.native_handle() >= 0;
     const auto& c = config_;
     std::ostringstream out;
+    const bool streaming = running && !viewers_.empty();
     out << std::boolalpha << "{\"online\":" << (state_ == "idle" || running)
-        << ",\"streaming\":" << running << ",\"state\":\"" << state_ << "\",\"error\":\"" << error_
+        << ",\"capturing\":" << running << ",\"warmers\":" << warmers_.size()
+        << ",\"streaming\":" << streaming << ",\"state\":\"" << (streaming && state_ == "ready" ? "streaming" : state_)
+        << "\",\"error\":\"" << error_
         << R"(","device":"/dev/video-camera0","sensor":"IMX219")"
         << ",\"width\":" << (running ? cam_.active_config().width : c.width)
         << ",\"height\":" << (running ? cam_.active_config().height : c.height)
@@ -306,9 +318,10 @@ void CameraService::run(int signals) {
     std::vector<pollfd> fds;
     for (;;) {
         fds.assign({{signals, POLLIN, 0}, {states_, POLLIN, 0}, {streams_, POLLIN, 0},
-                    {control_, POLLIN, 0}, {cam_.native_handle(), POLLIN, 0}});
-        for (int fd : watchers_) fds.push_back({fd, POLLIN, 0});
-        for (int fd : viewers_) fds.push_back({fd, POLLIN, 0});
+                    {control_, POLLIN, 0}, {cam_.native_handle(), POLLIN, 0}, {warm_, POLLIN, 0}});
+        const auto client_start = fds.size();
+        for (auto* clients : {&watchers_, &viewers_, &warmers_})
+            for (int fd : *clients) fds.push_back({fd, POLLIN, 0});
         int64_t deadline = idle_at_;
         if (!watchers_.empty() && (!deadline || next_state < deadline)) deadline = next_state;
         int timeout = deadline ? std::max<int64_t>(0, (deadline - now_ns() + 999999) / 1000000) : -1;
@@ -318,8 +331,9 @@ void CameraService::run(int signals) {
         }
         if (fds[0].revents) break;
         const auto count = viewers_.size();
-        size_t i = 5;
-        for (auto* clients : {&watchers_, &viewers_}) {
+        const auto warm_count = warmers_.size();
+        size_t i = client_start;
+        for (auto* clients : {&watchers_, &viewers_, &warmers_}) {
             clients->erase(std::remove_if(clients->begin(), clients->end(), [&](int fd) {
                 if (!fds[i++].revents) return false;
                 close(fd);
@@ -330,6 +344,16 @@ void CameraService::run(int signals) {
         else if (fds[4].revents & POLLIN) capture();
         if (fds[3].revents & POLLIN) control();
         if (fds[2].revents & POLLIN) subscribe();
+        if (fds[5].revents & POLLIN) {
+            // A warm connection owns capture only. No memfd, encoded frames or viewer slot.
+            const int fd = accept4(warm_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
+            if (fd >= 0) {
+                if (warmers_.size() < 16 && (cam_.native_handle() >= 0 || start())) {
+                    warmers_.push_back(fd);
+                    idle_at_ = 0;
+                } else close(fd);
+            }
+        }
         if (fds[1].revents & POLLIN) {
             int fd = accept4(states_, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
             if (fd >= 0) {
@@ -341,11 +365,12 @@ void CameraService::run(int signals) {
             }
         }
         const auto now = now_ns();
-        if (cam_.native_handle() >= 0 && viewers_.empty()) {
-            if (!idle_at_) idle_at_ = now + 2 * second;
+        if (cam_.native_handle() >= 0 && viewers_.empty() && warmers_.empty()) {
+            if (!idle_at_) idle_at_ = now + idle_grace_ns;
             if (now >= idle_at_) stop();
         }
-        if (!watchers_.empty() && (changed_ || count != viewers_.size() || now >= next_state)) {
+        if (!watchers_.empty() && (changed_ || count != viewers_.size() || warm_count != warmers_.size() ||
+                                  now >= next_state)) {
             auto json = status();
             publish(watchers_, json.data(), json.size());
             next_state = now + second / 2;

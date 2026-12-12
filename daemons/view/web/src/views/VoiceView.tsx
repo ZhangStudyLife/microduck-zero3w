@@ -164,13 +164,13 @@ const DEFAULT_CFG: VoiceConfig = {
   hot: 6000,
   asr_primary: 'doubao-2.0',
   asr_secondary: '',
-  asr_threads: 2,
+  asr_threads: 1,
 }
 
 const PRESETS: Record<string, { name: string; patch: Partial<VoiceConfig> }> = {
   cloud: { name: '主力·豆包', patch: { kws_engine: 'sherpa-zhen-c16-int8', thresh: 0.2, boost: 1.5, threads: 1, asr_primary: 'doubao-2.0', asr_secondary: '', verify: false, agc: true, gain: 16, hot: 6000 } },
-  local: { name: '纯本地离线', patch: { kws_engine: 'sherpa-zhen-c16-int8', thresh: 0.2, boost: 1.5, threads: 1, asr_primary: 'cpu-zipformer-small', asr_secondary: '', asr_threads: 2, verify: false, agc: true, gain: 16, hot: 6000 } },
-  ab: { name: '云端 vs 本地', patch: { kws_engine: 'sherpa-zhen-c16-int8', thresh: 0.2, boost: 1.5, threads: 1, asr_primary: 'doubao-2.0', asr_secondary: 'cpu-zipformer-small', asr_threads: 2, verify: false, agc: true, gain: 16, hot: 6000 } },
+  local: { name: '纯本地离线', patch: { kws_engine: 'sherpa-zhen-c16-int8', thresh: 0.2, boost: 1.5, threads: 1, asr_primary: 'cpu-zipformer-small', asr_secondary: '', asr_threads: 1, verify: false, agc: true, gain: 16, hot: 6000 } },
+  ab: { name: '云端 vs 本地', patch: { kws_engine: 'sherpa-zhen-c16-int8', thresh: 0.2, boost: 1.5, threads: 1, asr_primary: 'doubao-2.0', asr_secondary: 'cpu-zipformer-small', asr_threads: 1, verify: false, agc: true, gain: 16, hot: 6000 } },
 }
 
 const STATE_LABELS: Record<string, string> = {
@@ -289,7 +289,7 @@ export function VoiceView({ active, theme, onLinkStatus }: VoiceViewProps) {
       if ((a.cons ?? 3) !== b.cons && getKws(b.kws_engine).family === 'tcn') diffs.push(`连续帧→${b.cons}`)
       if ((a.cooldown_ms ?? 1200) !== b.cooldown_ms) diffs.push(`冷却→${b.cooldown_ms}ms`)
       if ((a.threads ?? 1) !== b.threads) diffs.push(`KWS核→${b.threads}`)
-      if ((a.asr_threads ?? 2) !== b.asr_threads) diffs.push(`ASR核→${b.asr_threads}`)
+      if ((a.asr_threads ?? 1) !== b.asr_threads) diffs.push(`ASR核→${b.asr_threads}`)
       if (Boolean(a.agc) !== Boolean(b.agc)) diffs.push(b.agc ? '开启AGC' : '关闭AGC')
       if (Math.round(a.gain ?? 16) !== Math.round(b.gain)) diffs.push(`增益→${Math.round(b.gain)}x`)
       if (Boolean(a.ding) !== Boolean(b.ding)) diffs.push(b.ding ? '开启提示音' : '关闭提示音')
@@ -994,25 +994,9 @@ export function VoiceView({ active, theme, onLinkStatus }: VoiceViewProps) {
                   </label>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div className="grid gap-1 text-xs text-[var(--muted)]">
-                    <span>KWS 线程</span>
-                    <FieldSelect
-                      aria-label="KWS 线程"
-                      value={String(draft.threads)}
-                      onValueChange={(v) => setDraft((d) => ({ ...d, threads: Number(v) }))}
-                      options={['1', '2', '3', '4'].map((n) => ({ value: n, label: `${n} 核` }))}
-                    />
-                  </div>
-                  <div className="grid gap-1 text-xs text-[var(--muted)]">
-                    <span>ASR 线程</span>
-                    <FieldSelect
-                      aria-label="ASR 线程"
-                      value={String(draft.asr_threads)}
-                      onValueChange={(v) => setDraft((d) => ({ ...d, asr_threads: Number(v) }))}
-                      options={['1', '2', '3', '4'].map((n) => ({ value: n, label: `${n} 核` }))}
-                    />
-                  </div>
+                <div className="grid grid-cols-2 gap-2.5 text-xs text-[var(--muted)]">
+                  <span>KWS 线程 · {serverCfg?.threads ?? 1}</span>
+                  <span>ASR 线程 · {serverCfg?.asr_threads ?? 1}</span>
                 </div>
 
                 <div className="flex items-center gap-5">

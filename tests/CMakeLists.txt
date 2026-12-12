@@ -11,6 +11,14 @@ target_include_directories(settings-test PRIVATE ${PROJECT_SOURCE_DIR}/daemons/c
 target_link_libraries(settings-test PRIVATE microduck_ipc OpenSSL::Crypto)
 add_test(NAME settings-and-strings COMMAND settings-test)
 
+add_executable(thermal-monitor-test thermal_monitor.cpp)
+target_include_directories(thermal-monitor-test PRIVATE ${PROJECT_SOURCE_DIR}/daemons/view/src)
+add_test(NAME thermal-monitor COMMAND thermal-monitor-test)
+
+add_executable(view-presence-test view_presence.cpp)
+target_include_directories(view-presence-test PRIVATE ${PROJECT_SOURCE_DIR}/daemons/view/src)
+add_test(NAME view-presence COMMAND view-presence-test)
+
 set(voice_src ${PROJECT_SOURCE_DIR}/daemons/voice/src)
 add_executable(voice-ipc-test voice_ipc.cpp ${voice_src}/ipc.cpp)
 target_include_directories(voice-ipc-test PRIVATE ${voice_src})
@@ -57,7 +65,7 @@ if(TARGET tofd AND MICRODUCK_BUILD_TOOLS)
         $<TARGET_FILE:tofd> ${PROJECT_BINARY_DIR}/daemons/tof/tofctl)
 endif()
 
-set(test_targets tof-driver-test microduck-regression settings-test voice-ipc-test voice-logic-test fuzz-parsers-test cloud-client-test)
+set(test_targets tof-driver-test microduck-regression settings-test thermal-monitor-test view-presence-test voice-ipc-test voice-logic-test fuzz-parsers-test cloud-client-test)
 if(TARGET robotd)
     set(control_dir "${PROJECT_SOURCE_DIR}/daemons/control")
     add_executable(joint-test "${control_dir}/test_joints.cpp" "${control_dir}/controller.cpp")

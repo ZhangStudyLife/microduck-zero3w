@@ -4,6 +4,8 @@ import { RangeSlider } from '@/components/liquid-glass/controls/RangeSlider'
 import { Switch } from '@/components/liquid-glass/controls/Switch'
 import { FieldSelect } from '@/components/FormField'
 import { postCommand, useModuleStream, type NoticeState } from '@/lib/api'
+import { pageId, setCameraDemand, useCameraReady } from '@/lib/presence'
+import { firstFrame } from '@/lib/timing'
 import {
   CameraShotIcon,
   CheckIcon,
@@ -14,6 +16,7 @@ import {
 } from '@/lib/icons'
 
 interface CamPacket {
+  state?: string
   online?: boolean
   age_ms?: number
   codec?: string
@@ -43,7 +46,19 @@ type CamViewProps = {
   onLinkStatus: (label: string, online: boolean) => void
 }
 
+type Player = { abort: () => void; pc?: RTCPeerConnection; session?: string; key: string }
+
+function closeWebRtc(session: string) {
+  void fetch('/api/cam/webrtc/close', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ session }),
+    keepalive: true,
+  }).catch(() => {})
+}
+
 export function CamView({ active, theme, onLinkStatus }: CamViewProps) {
+  const cameraReady = useCameraReady()
   const [camState, setCamState] = useState<CamPacket>({})
   const [paused, setPaused] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -55,7 +70,7 @@ export function CamView({ active, theme, onLinkStatus }: CamViewProps) {
   const [transport, setTransport] = useState<'fmp4' | 'webrtc'>(() =>
     localStorage.getItem('camTransport') === 'webrtc' ? 'webrtc' : 'fmp4',
   )
-  const [resVal, setResVal] = useState('1280x720')
+  const [resVal, setResVal] = useState('1920x1080')
   const [fpsVal, setFpsVal] = useState('30')
   const [codecVal, setCodecVal] = useState('h264')
   const [gopVal, setGopVal] = useState('30')
@@ -69,8 +84,10 @@ export function CamView({ active, theme, onLinkStatus }: CamViewProps) {
   const viewportRef = useRef<HTMLDivElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const imgRef = useRef<HTMLImageElement>(null)
-  const playerRef = useRef<{ abort: () => void; pc?: RTCPeerConnection; key: string } | null>(null)
+  const playerRef = useRef<Player | null>(null)
   const retryTimerRef = useRef(0)
+  const camStateRef = useRef<CamPacket>({})
+  const pageHiddenRef = useRef(false)
   const dirtyRef = useRef(dirty)
   const busyRef = useRef(busy)
 
@@ -80,10 +97,15 @@ export function CamView({ active, theme, onLinkStatus }: CamViewProps) {
   const stopPlayer = useCallback(() => {
     window.clearTimeout(retryTimerRef.current)
     retryTimerRef.current = 0
-    if (playerRef.current) {
-      playerRef.current.abort()
-      playerRef.current.pc?.close()
-      playerRef.current = null
+    const player = playerRef.current
+    playerRef.current = null
+    if (player) {
+      player.abort()
+      if (player.pc) {
+        player.pc.onconnectionstatechange = null
+        player.pc.close()
+      }
+      if (player.session) closeWebRtc(player.session)
     }
     const video = videoRef.current
     const img = imgRef.current
@@ -111,7 +133,7 @@ export function CamView({ active, theme, onLinkStatus }: CamViewProps) {
       if (!video || !img) return
 
       const { codec, generation, online, hflip: hf, vflip: vf } = s
-      if (!active || document.hidden || isPaused || online !== true || !codec) {
+      if (!active || !cameraReady || pageHiddenRef.current || document.hidden || isPaused || online !== true || !codec) {
         stopPlayer()
         setNote(isPaused ? '已暂停' : s.error && s.error !== '-' ? s.error : '等待连接')
         return
@@ -126,7 +148,7 @@ export function CamView({ active, theme, onLinkStatus }: CamViewProps) {
       stopPlayer()
       const controller = new AbortController()
       const { signal } = controller
-      const session = { abort: () => controller.abort(), pc: undefined as RTCPeerConnection | undefined, key }
+      const session: Player = { abort: () => controller.abort(), key }
       playerRef.current = session
       setNote('等待画面…')
 
@@ -142,6 +164,7 @@ export function CamView({ active, theme, onLinkStatus }: CamViewProps) {
 
       const ready = () => {
         if (playerRef.current !== session) return
+        firstFrame('cam', jpeg ? 'mjpeg' : activeTransport)
         setNote('')
         setShotReady(true)
       }
@@ -150,13 +173,18 @@ export function CamView({ active, theme, onLinkStatus }: CamViewProps) {
         img.hidden = false
         img.addEventListener('load', ready, { signal })
         img.addEventListener('error', retry, { signal })
-        img.src = `/api/cam/stream.mjpeg?g=${generation}`
+        img.src = `/api/cam/stream.mjpeg?g=${generation}&page=${pageId}`
         return
       }
 
       video.hidden = false
       video.style.transform = ''
-      video.addEventListener('loadeddata', ready, { signal })
+      if (typeof video.requestVideoFrameCallback === 'function') {
+        const handle = video.requestVideoFrameCallback(ready)
+        signal.addEventListener('abort', () => video.cancelVideoFrameCallback(handle), { once: true })
+      } else {
+        video.addEventListener('loadeddata', ready, { signal })
+      }
 
       if (mode === 'webrtc') {
         void (async () => {
@@ -174,13 +202,14 @@ export function CamView({ active, theme, onLinkStatus }: CamViewProps) {
             }
             const offer = await pc.createOffer()
             await pc.setLocalDescription(offer)
-            const response = await fetch('/api/cam/webrtc/offer', {
+            if (signal.aborted) return
+            const response = await fetch(`/api/cam/webrtc/offer?page=${pageId}`, {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               signal,
               body: JSON.stringify({ sdp: offer.sdp, codec }),
             })
-            const res = (await response.json()) as { ok?: boolean; error?: string; sdp?: string }
+            const res = (await response.json()) as { ok?: boolean; error?: string; sdp?: string; session?: string }
             if (!response.ok || !res.ok || !res.sdp) {
               const messages: Record<string, string> = {
                 browser_no_h265: '当前浏览器 WebRTC 不支持 H.265，请切回 fMP4 或 H.264',
@@ -189,12 +218,21 @@ export function CamView({ active, theme, onLinkStatus }: CamViewProps) {
               }
               throw Error(messages[res.error || ''] || 'WebRTC 连接协商失败')
             }
-            if (!signal.aborted) await pc.setRemoteDescription({ type: 'answer', sdp: res.sdp })
+            if (signal.aborted) {
+              if (res.session) closeWebRtc(res.session)
+              return
+            }
+            session.session = res.session
+            await pc.setRemoteDescription({ type: 'answer', sdp: res.sdp })
           } catch (err) {
             if (signal.aborted) return
             if (session.pc) {
               session.pc.onconnectionstatechange = null
               session.pc.close()
+            }
+            if (session.session) {
+              closeWebRtc(session.session)
+              session.session = undefined
             }
             setNote(err instanceof Error ? err.message : 'WebRTC 连接失败')
           }
@@ -233,7 +271,7 @@ export function CamView({ active, theme, onLinkStatus }: CamViewProps) {
         async () => {
           try {
             const buffer = media.addSourceBuffer(camMime)
-            const response = await fetch(`/api/cam/stream.mp4?g=${generation}`, { signal })
+            const response = await fetch(`/api/cam/stream.mp4?g=${generation}&page=${pageId}`, { signal })
             if (!response.ok || !response.body) throw Error()
             const reader = response.body.getReader()
             const pump = async () => {
@@ -263,13 +301,16 @@ export function CamView({ active, theme, onLinkStatus }: CamViewProps) {
       video.src = URL.createObjectURL(media)
       video.play().catch(() => {})
     },
-    [active, stopPlayer],
+    [active, cameraReady, stopPlayer],
   )
 
   const handlePacket = useCallback(
     (s: CamPacket) => {
+      camStateRef.current = s
       setCamState(s)
-      onLinkStatus(s.online ? '在线' : '离线', Boolean(s.online))
+      const waiting = s.state === 'warming' || s.state === 'idle'
+      const label = s.state === 'error' ? '硬件异常' : s.state === 'offline' ? '未接入' : '服务离线'
+      onLinkStatus(s.online ? (waiting ? '准备中' : '在线') : label, !!s.online && !waiting)
       const res = `${s.width}x${s.height}`
       if (s.presets && !busyRef.current && !dirtyRef.current) {
         setResVal(res)
@@ -298,13 +339,42 @@ export function CamView({ active, theme, onLinkStatus }: CamViewProps) {
 
   useModuleStream<CamPacket>('cam', active, handlePacket)
 
+  useEffect(() => stopPlayer, [stopPlayer])
+
   useEffect(() => {
     if (!active) {
       stopPlayer()
+      camStateRef.current = {}
       setCamState({})
       return
     }
-    syncPlayer(camState, paused, transport)
+    syncPlayer(camStateRef.current, paused, transport)
+  }, [active, paused, transport, stopPlayer, syncPlayer])
+
+  useEffect(() => {
+    const restore = () => {
+      if (active && !paused) syncPlayer(camStateRef.current, paused, transport)
+    }
+    const visibility = () => {
+      if (document.hidden) stopPlayer()
+      else restore()
+    }
+    const pagehide = () => {
+      pageHiddenRef.current = true
+      stopPlayer()
+    }
+    const pageshow = () => {
+      pageHiddenRef.current = false
+      restore()
+    }
+    document.addEventListener('visibilitychange', visibility)
+    window.addEventListener('pagehide', pagehide)
+    window.addEventListener('pageshow', pageshow)
+    return () => {
+      document.removeEventListener('visibilitychange', visibility)
+      window.removeEventListener('pagehide', pagehide)
+      window.removeEventListener('pageshow', pageshow)
+    }
   }, [active, paused, transport, stopPlayer, syncPlayer])
 
   const handleSubmit = async (e: FormEvent) => {
@@ -379,7 +449,7 @@ export function CamView({ active, theme, onLinkStatus }: CamViewProps) {
     ? camState.width && camState.height && !camState.presets.includes(`${camState.width}x${camState.height}`)
       ? [...camState.presets, `${camState.width}x${camState.height}`]
       : camState.presets
-    : ['1280x720']
+    : ['1920x1080']
 
   const fpsOptions = [10, 15, 20, 25, 30]
   if (camState.fps && !fpsOptions.includes(camState.fps)) fpsOptions.push(camState.fps)
@@ -432,7 +502,10 @@ export function CamView({ active, theme, onLinkStatus }: CamViewProps) {
 
           <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--line-subtle)] bg-[var(--surface-subtle)] px-5 py-3.5">
             <GlassButtonGroup aria-label="画面操作" size="md" material="clear" className="w-full [&>button]:flex-1">
-              <GlassButtonGroupItem id="cam-pause" onClick={() => setPaused((p) => !p)}>
+              <GlassButtonGroupItem id="cam-pause" onClick={() => {
+                setCameraDemand(paused)
+                setPaused(!paused)
+              }}>
                 {paused ? <PlayIcon /> : <PauseIcon />}
                 {paused ? '继续' : '暂停'}
               </GlassButtonGroupItem>
