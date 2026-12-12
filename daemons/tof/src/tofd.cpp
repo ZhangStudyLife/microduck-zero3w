@@ -16,6 +16,7 @@
 #include <poll.h>
 #include <system_error>
 #include <thread>
+#include <utility>
 #include <vector>
 #include <fcntl.h>
 #include <sys/eventfd.h>
@@ -124,6 +125,7 @@ public:
         if (mock_) {
             // Exercise in-flight status/control without making tests wait for a real firmware upload.
             if (job == Job::Init) std::this_thread::sleep_for(150ms);
+            if (job == Job::Sleep) std::this_thread::sleep_for(100ms);
             if (!present_) return false;
             next_mock_frame_ = Clock::now() + Clock::duration(1s) / config.freq_hz;
             if (job == Job::Init) mock_stream_ = 0;
@@ -301,6 +303,7 @@ private:
     TofConfig config_;
     fs::path config_path_;
     bool mock_;
+    bool wake_after_sleep_ = false;
     Endpoint regular_, fast_, control_;
     Fd signal_, timer_, done_;
     Chip chip_;
@@ -360,6 +363,7 @@ void Service::launch(Job operation) {
 
 void Service::finish(Time now) {
     consume_counter(done_.get());
+    const bool wake_after_sleep = std::exchange(wake_after_sleep_, false);
     if (!job_.get()) {
         ++status_.spi_errors;
         offline(now, "sensor operation failed", was_online_ && !chip_.probe(config_));
@@ -368,6 +372,10 @@ void Service::finish(Time now) {
     if (operation_ == Job::Sleep) {
         status_.state = TofState::PowerSaved;
         due_ = now + probe_delay(status_.state, 0);
+        if (wake_after_sleep && has_clients()) {
+            launch(Job::Wake);
+            return;
+        }
     } else {
         if (operation_ == Job::Init) ++status_.reconnects;
         status_.state = TofState::Ranging;
@@ -545,7 +553,10 @@ void Service::run() {
         if (events[4].revents & POLLIN) finish(now);
         const bool regular_added = (events[0].revents & POLLIN) && regular_.accept_new();
         const bool fast_added = (events[1].revents & POLLIN) && fast_.accept_new();
-        if ((regular_added || fast_added) && status_.state == TofState::PowerSaved) launch(Job::Wake);
+        if (regular_added || fast_added) {
+            if (status_.state == TofState::PowerSaved) launch(Job::Wake);
+            else if (job_.valid() && operation_ == Job::Sleep) wake_after_sleep_ = true;
+        }
         if (regular_added) publish(now);
         if (events[2].revents & POLLIN) serve_controls();
         if (has_clients()) idle_since_ = {};

@@ -60,7 +60,9 @@ install_version() {
         project+=("$name")
         args+=("$name=$v")
     done
-    apt-get install -y --no-install-recommends --allow-downgrades "$@" "${args[@]}"
+    # Keep local calibration when package defaults change. Never let dpkg read the test script.
+    apt-get -o Dpkg::Options::=--force-confold install -y --no-install-recommends \
+        --allow-downgrades "$@" "${args[@]}" </dev/null
     for name in "${project[@]}"; do
         test "$(dpkg-query -W -f='${db:Status-Status} ${Version}' "$name")" = "installed $v"
     done
@@ -147,6 +149,7 @@ bash -c '
     check_comp camctl h265 camctl set --codec h2
     check_comp tofctl wake tofctl wak
     check_comp fridayctl watch fridayctl wa
+    check_comp fridayctl vad fridayctl va
     check_comp robotctl right_ankle robotctl joint status right_a
     check_comp microduck-selftest --offline microduck-selftest --o
     check_comp microduck-asr-model cpu-paraformer microduck-asr-model cpu-p

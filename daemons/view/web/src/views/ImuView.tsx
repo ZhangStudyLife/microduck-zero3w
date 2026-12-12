@@ -4,6 +4,8 @@ import { Checkbox } from '@/components/liquid-glass/controls/Checkbox'
 import { FieldSelect } from '@/components/FormField'
 import { formatFixed, formatSigned, MCU_ERRORS, postCommand, useModuleStream, type NoticeState } from '@/lib/api'
 import { CheckIcon, ResetIcon, SaveIcon, ScanIcon, UploadIcon } from '@/lib/icons'
+import { firstFrame } from '@/lib/timing'
+import { usePageReady } from '@/lib/presence'
 
 interface ImuStatus {
   baud: number
@@ -64,6 +66,7 @@ type ImuViewProps = {
 }
 
 export function ImuView({ active, theme, onLinkStatus }: ImuViewProps) {
+  const ready = usePageReady()
   const [packet, setPacket] = useState<ImuPacket>({ online: false })
   const [busy, setBusy] = useState(false)
   const [baud, setBaud] = useState('2000000')
@@ -126,6 +129,7 @@ export function ImuView({ active, theme, onLinkStatus }: ImuViewProps) {
         }
       }
       window.scenes.imu(canvas, displayQRef.current, sizeRef.current.w ? sizeRef.current : null)
+      if (tq) firstFrame('imu')
       if (moving) rafRef.current = requestAnimationFrame(frame)
       else lastTsRef.current = 0
     })
@@ -183,17 +187,21 @@ export function ImuView({ active, theme, onLinkStatus }: ImuViewProps) {
   useModuleStream<ImuPacket>('imu', active, handlePacket)
 
   useEffect(() => {
-    if (!active) {
+    if (!active || !ready) {
       if (rafRef.current) {
         cancelAnimationFrame(rafRef.current)
         rafRef.current = 0
       }
       lastTsRef.current = 0
+      readyRef.current = false
+      targetQRef.current = null
       displayQRef.current = null
+      setPacket({ online: false })
+      if (canvasRef.current) canvasRef.current.width = canvasRef.current.width
       return
     }
     scheduleDraw()
-  }, [active, theme, scheduleDraw])
+  }, [active, ready, theme, scheduleDraw])
 
   useEffect(() => {
     const canvas = canvasRef.current

@@ -4,6 +4,7 @@
 #include <event2/event.h>
 #include <event2/http.h>
 #include <list>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -29,16 +30,19 @@ public:
     void on_webrtc_change();
     void request_keyframe();
     size_t total_viewers() const;
-    void attach(evhttp_request* req, bool mjpeg);
+    void attach(evhttp_request* req, bool mjpeg, std::string_view page);
+    void release(std::string_view page);
 
 private:
     struct Viewer {
         evhttp_connection* conn;
         evhttp_request* req;
+        std::string page;
         bool mjpeg, need_keyframe = true, sent_init = false, started = false;
         uint32_t seq = 0;
         uint64_t base_pts_ns = 0, last_ticks = 0, next_dts = 0;
     };
+    bool has_viewer() const;
     void detach(evhttp_connection* conn);
     void open_source();
     void close_source();

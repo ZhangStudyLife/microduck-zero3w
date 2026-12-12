@@ -9,6 +9,8 @@
 
 装完软件后 `microduck-voice.service` 默认开机自启。deb 随包安装的 `/etc/microduck/voice.conf` 启用 `sherpa-zhen-c16-int8` 中英双语唤醒，默认关闭离线 ASR，主识别引擎为 `doubao-2.0`。
 
+`vad_enabled` 默认打开。检测到起音后，KWS 默认回溯 `vad_preroll_ms=400`，并在末次语音后等 `vad_hangover_ms=1500` 再进入休眠。KWS 和 ASR 均用一个推理线程。A/B 测试可对同一批 WAV 分别运行 `fridayd bench ENGINE --vad 0 WAV...` 和 `fridayd bench ENGINE --vad 1 WAV...`，需要读取自定义 VAD 参数时加 `--config /etc/microduck/voice.conf`。
+
 - **配置豆包云端密钥**：参考 `/etc/microduck/secrets.env.example` 创建 `/etc/microduck/secrets.env`（属主 `root:root`，权限 `0600`），写入 `DOUBAO_API_KEY=...`，改完重启服务：
   ```sh
   sudo systemctl restart microduck-voice
@@ -18,6 +20,7 @@
 ## 常用命令（`fridayctl`）
 
 ```sh
+fridayctl vad                        # 实时查看声音检测与唤醒词处理，Ctrl+C 退出
 fridayctl watch                      # 实时看状态切换、连接耗时和识别字幕（NDJSON）
 fridayctl status                     # 看当前状态、唤醒计数和内存占用
 fridayctl wake                       # 手动触发一次唤醒进入识别
@@ -25,6 +28,14 @@ fridayctl stop                       # 立刻结束本次识别，回到待机
 fridayctl quit                       # 让 fridayd 正常退出
 journalctl -u microduck-voice -f     # 实时看服务日志
 ```
+
+### 排查 VAD 误触和漏检
+
+运行 `fridayctl vad`，先保持安静，再正常说话，停下后等约 1.5 秒。正常顺序是休眠、检测到声音、延迟休眠、休眠。安静时触发次数持续增加，说明环境声也通过了门控。说话时一直休眠，说明当前声音没通过门控。进入检测状态不代表识别到了唤醒词。
+
+终端约每 120 ms 刷新一次，同一状态原行刷新。音量和底噪是 VAD 高通滤波后的 RMS，单位 dBFS，显示下限 −120。信噪比为两者的线性幅值比。KWS 处理中表示上次刷新以来有音频送入唤醒词模型并完成处理。暂停检测表示语音会话、静音或模型切换暂时停止门控。已关闭表示配置禁用了 VAD，唤醒词仍可工作。
+
+`fridayctl status` 和 `fridayctl watch` 的遥测提供 `vad_state`、`vad_dbfs`、`vad_noise_dbfs`、`vad_ratio`、`vad_remaining_ms`、`vad_triggers`、`kws_frames`。触发次数与 KWS 帧数从服务启动累计。短暂的确认状态可能落在两次刷新之间。未采到有效音频、暂停或旁路时音量、底噪与幅值比均为 null。
 
 ## 三套实测好用的唤醒方案
 

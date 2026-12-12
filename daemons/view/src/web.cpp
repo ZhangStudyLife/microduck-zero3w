@@ -4,6 +4,8 @@
 #include <microduck/tof.hpp>
 #include "cam_stream.hpp"
 #include "cam_webrtc.hpp"
+#include "presence.hpp"
+#include "thermal_monitor.hpp"
 #include <event2/buffer.h>
 #include <event2/bufferevent.h>
 #include <event2/event.h>
@@ -16,6 +18,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <fcntl.h>
@@ -158,6 +161,19 @@ std::string gamepad_json(std::string_view wire) {
     return out;
 }
 
+struct Subscriber {
+    evhttp_connection* conn;
+    evhttp_request* request;
+    std::string page;
+};
+
+void release_subscribers(std::list<Subscriber>& clients, std::string_view page) {
+    for (auto it = clients.begin(); it != clients.end();) {
+        auto& client = *it++;
+        if (client.page == page) evhttp_connection_free(client.conn);
+    }
+}
+
 class Feed {
 public:
     Feed(event_base* base, const char* path, bool pad, std::chrono::milliseconds interval)
@@ -166,7 +182,15 @@ public:
               static_cast<Feed*>(arg)->tick();
           }, this)) {}
 
-    void attach(evhttp_request* req) {
+    void warm(bool enabled) {
+        if (warm_ == enabled) return;
+        warm_ = enabled;
+        if (subscribers_.empty()) update_source();
+    }
+
+    void release(std::string_view page) { release_subscribers(subscribers_, page); }
+
+    void attach(evhttp_request* req, std::string_view page) {
         if (subscribers_.size() >= 16) {
             respond(req, 503, R"({"ok":false,"error":"viewers"})");
             return;
@@ -183,21 +207,29 @@ public:
         evhttp_connection_set_closecb(conn, [](evhttp_connection* conn, void* arg) {
             static_cast<Feed*>(arg)->detach(conn);
         }, this);
-        subscribers_.push_back({conn, req});
+        subscribers_.push_back({conn, req, std::string(page)});
         evhttp_send_reply_start(req, 200, nullptr);
-        if (subscribers_.size() == 1) {
-            event_add(tick_, &tick_interval);
-            open_source();
-        }
-        if (!latest_.empty()) send_event(req, latest_);
-        else if (fd_ < 0) send_event(req, unavailable);
+        if (subscribers_.size() == 1 && !warm_) update_source();
+        if (fd_ < 0) send_event(req, unavailable);
+        else if (!latest_.empty()) send_snapshot(req);
     }
 
 private:
-    struct Subscriber {
-        evhttp_connection* conn;
-        evhttp_request* request;
-    };
+    void send_snapshot(evhttp_request* req) {
+        if (!warm_) return send_event(req, latest_);
+        // The age in a cached packet was measured before it spent time in View.
+        const auto held = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - cached_at_);
+        if (held > 200ms) return;
+        Json packet(json_tokener_parse(latest_.c_str()), json_object_put);
+        json_object* age = nullptr;
+        if (!packet || !json_object_object_get_ex(packet.get(), "age_ms", &age)) return;
+        if (json_object_get_int64(age) >= 0) {
+            const auto total = json_object_get_int64(age) + held.count();
+            if (total > 200) return;
+            json_object_set_int64(age, total);
+        }
+        send_event(req, json_object_to_json_string_ext(packet.get(), JSON_C_TO_STRING_PLAIN));
+    }
 
     void detach(evhttp_connection* conn) {
         for (auto it = subscribers_.begin(); it != subscribers_.end(); ++it) {
@@ -208,7 +240,14 @@ private:
             subscribers_.erase(it);
             break;
         }
-        if (subscribers_.empty()) {
+        if (subscribers_.empty() && !warm_) update_source();
+    }
+
+    void update_source() {
+        if (warm_ || !subscribers_.empty()) {
+            event_add(tick_, &tick_interval);
+            open_source();
+        } else {
             event_del(tick_);
             close_source();
             latest_.clear();
@@ -238,7 +277,7 @@ private:
             close_source();
         if (fd_ >= 0) return;
         publish(unavailable);
-        if (!subscribers_.empty()) open_source();
+        if (warm_ || !subscribers_.empty()) open_source();
     }
 
     void read_source() {
@@ -269,6 +308,9 @@ private:
                 }
             } else if (advance_period(interval_)) {
                 publish(wire);
+            } else if (warm_) {
+                latest_ = wire;
+                cached_at_ = last_frame_;
             }
         }
     }
@@ -289,10 +331,15 @@ private:
 
     void publish(std::string_view message) {
         latest_ = message;
+        cached_at_ = last_frame_;
         for (auto it = subscribers_.begin(); it != subscribers_.end();) {
-            const Subscriber client = *it++;
+            const auto& client = *it++;
             auto* output = bufferevent_get_output(evhttp_connection_get_bufferevent(client.conn));
-            if (evbuffer_get_length(output) >= send_buffer) {
+            const auto queued = evbuffer_get_length(output);
+            // A live page wants the newest pose or depth grid after a network stall.
+            // Its heartbeat already bounds the lifetime of an abandoned connection.
+            if (warm_ && !client.page.empty() && queued) continue;
+            if (queued >= send_buffer) {
                 evhttp_connection_free(client.conn);
             } else {
                 send_event(client.request, message);
@@ -308,7 +355,8 @@ private:
     event* tick_;
     event* read_ = nullptr;
     int fd_ = -1;
-    Clock::time_point last_frame_{}, next_emit_{};
+    bool warm_ = false;
+    Clock::time_point last_frame_{}, next_emit_{}, cached_at_{};
     std::array<int, 4> controls_{};
     std::list<Subscriber> subscribers_;
     std::string latest_;
@@ -528,9 +576,29 @@ bool same_origin(evhttp_request* req, std::string& local_ip) {
     return requested && origin && requested == expected && origin == "http://" + expected;
 }
 
+bool accepts_gzip(const char* header) {
+    std::string_view rest = header ? header : "";
+    while (!rest.empty()) {
+        const auto comma = rest.find(',');
+        auto item = rest.substr(0, comma);
+        const auto first = item.find_first_not_of(" \t");
+        if (first != item.npos) item.remove_prefix(first);
+        if (item.substr(0, item.find_first_of("; \t")) == "gzip") {
+            const auto q = item.find("q=");
+            return q == item.npos || std::strtod(item.data() + q + 2, nullptr) > 0;
+        }
+        if (comma == rest.npos) break;
+        rest.remove_prefix(comma + 1);
+    }
+    return false;
+}
+
 void send_file(evhttp_request* req, const char* file, const char* mime) {
     const std::string path = std::string(VIEW_STATIC_DIR) + file;
-    const int fd = open(path.c_str(), O_RDONLY | O_CLOEXEC);
+    auto* input = evhttp_request_get_input_headers(req);
+    const bool gzip = std::string_view(file) != "/index.html" &&
+                      accepts_gzip(evhttp_find_header(input, "Accept-Encoding"));
+    const int fd = open((gzip ? path + ".gz" : path).c_str(), O_RDONLY | O_CLOEXEC);
     struct stat info{};
     if (fd < 0 || fstat(fd, &info) < 0) {
         if (fd >= 0) close(fd);
@@ -540,6 +608,17 @@ void send_file(evhttp_request* req, const char* file, const char* mime) {
     auto* headers = evhttp_request_get_output_headers(req);
     evhttp_add_header(headers, "Content-Type", mime);
     evhttp_add_header(headers, "Cache-Control", "no-cache");
+    evhttp_add_header(headers, "Vary", "Accept-Encoding");
+    if (gzip) evhttp_add_header(headers, "Content-Encoding", "gzip");
+    const auto tag = "W/\"" + std::to_string(info.st_ino) + "-" + std::to_string(info.st_size) + "-" +
+                     std::to_string(info.st_ctim.tv_sec) + "-" + std::to_string(info.st_ctim.tv_nsec) + "\"";
+    evhttp_add_header(headers, "ETag", tag.c_str());
+    const char* match = evhttp_find_header(input, "If-None-Match");
+    if (match && (tag == match || std::string_view(match) == "*")) {
+        close(fd);
+        evhttp_send_reply(req, 304, nullptr, nullptr);
+        return;
+    }
     auto* buffer = evbuffer_new();
     if (evbuffer_add_file(buffer, fd, 0, info.st_size) < 0) {
         close(fd);
@@ -558,7 +637,9 @@ public:
               static_cast<VoiceBridge*>(arg)->tick();
           }, this)) {}
 
-    void attach(evhttp_request* req) {
+    void release(std::string_view page) { release_subscribers(subscribers_, page); }
+
+    void attach(evhttp_request* req, std::string_view page) {
         if (subscribers_.size() >= 16) {
             respond(req, 503, R"({"ok":false,"error":"viewers"})");
             return;
@@ -575,7 +656,7 @@ public:
         evhttp_connection_set_closecb(conn, [](evhttp_connection* conn, void* arg) {
             static_cast<VoiceBridge*>(arg)->detach(conn);
         }, this);
-        subscribers_.push_back({conn, req});
+        subscribers_.push_back({conn, req, std::string(page)});
         evhttp_send_reply_start(req, 200, nullptr);
         if (subscribers_.size() == 1 && fd_ < 0) {
             event_add(tick_, &voice_tick_interval);
@@ -648,10 +729,6 @@ public:
     }
 
 private:
-    struct Subscriber {
-        evhttp_connection* conn;
-        evhttp_request* request;
-    };
     static constexpr timeval voice_tick_interval{0, 500000};
 
     void detach(evhttp_connection* conn) {
@@ -779,7 +856,7 @@ private:
 
     void publish(std::string_view message) {
         for (auto it = subscribers_.begin(); it != subscribers_.end();) {
-            const Subscriber client = *it++;
+            const auto& client = *it++;
             auto* output = bufferevent_get_output(evhttp_connection_get_bufferevent(client.conn));
             if (evbuffer_get_length(output) >= send_buffer) {
                 evhttp_connection_free(client.conn);
@@ -805,6 +882,30 @@ private:
     std::string pending_action_;
 };
 
+std::string_view parameter(const evhttp_uri* uri, std::string_view key) {
+    const auto* raw = evhttp_uri_get_query(uri);
+    std::string_view query = raw ? raw : "";
+    while (!query.empty()) {
+        const auto end = query.find('&');
+        const auto item = query.substr(0, end);
+        if (item.substr(0, key.size()) == key) return item.substr(key.size());
+        if (end == query.npos) break;
+        query.remove_prefix(end + 1);
+    }
+    return {};
+}
+
+std::string thermal_json(const ThermalReading& reading) {
+    const auto value = [](std::optional<int> n) { return n ? std::to_string(*n) : "null"; };
+    return "{\"temperature_mc\":" + value(reading.temperature_mc) +
+           ",\"frequency_khz\":" + value(reading.frequency_khz) +
+           ",\"max_khz\":" + value(reading.max_khz) +
+           ",\"hardware_max_khz\":" + value(reading.hardware_max_khz) +
+           ",\"cooling_state\":" + value(reading.cooling_state) +
+           ",\"cooling_max_state\":" + value(reading.cooling_max_state) +
+           ",\"state\":" + (reading.state ? "\"" + std::string(thermal_state_name(*reading.state)) + "\"" : "null") + "}";
+}
+
 class App {
 public:
     explicit App(event_base* base)
@@ -814,6 +915,9 @@ public:
           tof_control_(base, TOF_CONTROL_SOCK, false),
           cam_stream_(base), cam_webrtc_(base, cam_stream_), voice_(base, VOICE_SOCK) {
         cam_stream_.set_webrtc(&cam_webrtc_);
+        expiry_ = evtimer_new(base, [](evutil_socket_t, short, void* arg) {
+            static_cast<App*>(arg)->sync_presence();
+        }, this);
     }
 
     void route(evhttp_request* req) {
@@ -824,18 +928,24 @@ public:
         }
         const std::string_view path = evhttp_uri_get_path(uri);
         const auto method = evhttp_request_get_command(req);
+        if (method == EVHTTP_REQ_GET && path == "/api/thermal")
+            return respond(req, 200, thermal_json(thermal_.sample()));
+        const auto page = parameter(uri, "page=");
+        const bool video = path == "/api/cam/stream.mp4" || path == "/api/cam/stream.mjpeg";
+        if (!page.empty() && !presence_.active(page, video || path == "/api/cam/webrtc/offer"))
+            return respond(req, 409, R"({"ok":false,"error":"inactive"})");
         if (method == EVHTTP_REQ_GET && path == "/api/events") {
-            const char* query = evhttp_uri_get_query(uri);
-            if (query && std::string_view(query) == "module=gamepad") return gamepad_.attach(req);
-            if (query && std::string_view(query) == "module=cam") return cam_.attach(req);
-            if (query && std::string_view(query) == "module=imu") return imu_.attach(req);
-            if (query && std::string_view(query) == "module=tof") return tof_.attach(req);
-            if (query && std::string_view(query) == "module=voice") return voice_.attach(req);
+            const auto module = parameter(uri, "module=");
+            if (module == "gamepad") return gamepad_.attach(req, page);
+            if (module == "cam") return cam_.attach(req, page);
+            if (module == "imu") return imu_.attach(req, page);
+            if (module == "tof") return tof_.attach(req, page);
+            if (module == "voice") return voice_.attach(req, page);
             evhttp_send_error(req, 400, nullptr);
             return;
         }
-        if (method == EVHTTP_REQ_GET && path == "/api/cam/stream.mp4") return cam_stream_.attach(req, false);
-        if (method == EVHTTP_REQ_GET && path == "/api/cam/stream.mjpeg") return cam_stream_.attach(req, true);
+        if (method == EVHTTP_REQ_GET && video)
+            return cam_stream_.attach(req, path == "/api/cam/stream.mjpeg", page);
         if (method == EVHTTP_REQ_GET || method == EVHTTP_REQ_HEAD) {
             if (path == "/") return send_file(req, "/index.html", "text/html; charset=utf-8");
             if (path == "/static/view.css") return send_file(req, "/view.css", "text/css; charset=utf-8");
@@ -847,12 +957,66 @@ public:
             if (path.substr(0, 9) == "/api/cam/") return handle(req, "cam", path.substr(9), cam_control_);
             if (path.substr(0, 9) == "/api/imu/") return handle(req, "imu", path.substr(9), imu_control_);
             if (path.substr(0, 13) == "/api/gamepad/") return handle(req, "gamepad", path.substr(13), gamepad_control_);
-            if (path.substr(0, 11) == "/api/voice/") return handle_voice(req, path.substr(11));
+            if (path == "/api/view/presence") return handle_local(req, "view", "presence");
+            if (path.substr(0, 11) == "/api/voice/") return handle_local(req, "voice", path.substr(11));
         }
         evhttp_send_error(req, 404, nullptr);
     }
 
 private:
+    ThermalMonitor thermal_;
+    ViewPresence presence_;
+    event* expiry_ = nullptr;
+    int warm_fd_ = -1;
+
+    void release(std::string_view page, bool media_only = false) {
+        cam_stream_.release(page);
+        cam_webrtc_.release(page);
+        if (media_only) return;
+        for (Feed* feed : {&gamepad_, &imu_, &tof_, &cam_}) feed->release(page);
+        voice_.release(page);
+    }
+
+    void sync_presence() {
+        const auto now = Clock::now();
+        const auto next = presence_.expire(now, [this](const auto& page) { release(page); });
+        const bool visible = presence_.needed();
+        imu_.warm(visible);
+        tof_.warm(visible);
+        const bool camera = presence_.needed(true);
+        if (warm_fd_ >= 0) {
+            char unused;
+            const auto count = recv(warm_fd_, &unused, 1, MSG_DONTWAIT | MSG_PEEK);
+            if (!camera || count == 0 || (count < 0 && errno != EAGAIN && errno != EINTR)) {
+                close(warm_fd_);
+                warm_fd_ = -1;
+            }
+        }
+        if (camera && warm_fd_ < 0) warm_fd_ = local_socket(SOCK_SEQPACKET, CAM_WARM_SOCK);
+        if (next != Clock::time_point::max()) {
+            const auto us = std::chrono::ceil<std::chrono::microseconds>(next - now).count();
+            const timeval delay{us / 1000000, us % 1000000};
+            evtimer_add(expiry_, &delay);
+        }
+    }
+
+    void presence(evhttp_request* req, json_object* body) {
+        auto* id = field(body, "id", json_type_string);
+        auto* seq = field(body, "seq", json_type_int);
+        auto* visible = field(body, "visible", json_type_boolean);
+        auto* camera = field(body, "camera", json_type_boolean);
+        if (!id || !seq || !visible || !camera || json_object_get_string_len(id) != 32)
+            return respond(req, 400, R"({"ok":false,"error":"arguments"})");
+        const std::string page = json_object_get_string(id);
+        const bool active = json_object_get_boolean(visible);
+        const bool warm = json_object_get_boolean(camera);
+        if (!presence_.update(page, json_object_get_int64(seq), active, warm, Clock::now()))
+            return respond(req, 409, R"({"ok":false,"error":"presence"})");
+        if (!active || !warm) release(page, active);
+        sync_presence();
+        respond(req, 200, thermal_json(thermal_.sample()));
+    }
+
     void handle(evhttp_request* req, std::string_view module, std::string_view action, Control& port) {
         std::string local_ip;
         if (!same_origin(req, local_ip)) {
@@ -895,8 +1059,16 @@ private:
             auto* codec = field(input_json.get(), "codec", json_type_string);
             if (!sdp || !codec) return respond(req, 400, R"({"ok":false,"error":"arguments"})");
             int code;
-            auto reply = cam_webrtc_.offer(json_object_get_string(sdp), local_ip, json_object_get_string(codec), code);
+            auto reply = cam_webrtc_.offer(json_object_get_string(sdp), local_ip, json_object_get_string(codec), code,
+                                           parameter(evhttp_request_get_evhttp_uri(req), "page="));
             return respond(req, code, reply);
+        }
+        if (module == "cam" && action == "webrtc/close") {
+            auto* session = field(input_json.get(), "session", json_type_string);
+            if (!session || json_object_get_string_len(session) != 32)
+                return respond(req, 400, R"({"ok":false,"error":"arguments"})");
+            cam_webrtc_.close_session({json_object_get_string(session), 32});
+            return respond(req, 200, R"({"ok":true})");
         }
         const auto command = input_json && json_object_is_type(input_json.get(), json_type_object) ?
             encode(module, action, input_json.get()) : std::string{};
@@ -909,7 +1081,7 @@ private:
         port.send(req, command, mutates);
     }
 
-    void handle_voice(evhttp_request* req, std::string_view action) {
+    void handle_local(evhttp_request* req, std::string_view module, std::string_view action) {
         std::string local_ip;
         if (!same_origin(req, local_ip)) {
             respond(req, 403, R"({"ok":false,"error":"origin"})");
@@ -937,6 +1109,7 @@ private:
             respond(req, 400, R"({"ok":false,"error":"arguments"})");
             return;
         }
+        if (module == "view") return presence(req, input_json.get());
         voice_.handle_post(req, action, input_json.get());
     }
 

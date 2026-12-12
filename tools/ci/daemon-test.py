@@ -3,6 +3,8 @@ import binascii
 import errno
 import fcntl
 from contextlib import ExitStack
+import gzip
+import http.client
 import json
 import os
 from pathlib import Path
@@ -191,6 +193,31 @@ def check_imu(peer):
         print(f"IMU accepted 240 ordered fast packets, rejected bad CRC, "
               f"state {len(snapshots)/elapsed:.1f} Hz", flush=True)
 
+    # Resume from idle with buffered poses. Both sockets must see only fresh samples.
+    time.sleep(0.2)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as control:
+        control.bind("")
+        control.settimeout(0.12)
+        control.connect("/run/microduck/imu/control.sock")
+        control.sendall(b"firmware")
+        assert json.loads(control.recv(4096))["ok"]
+    os.write(peer.master, pose(2000))
+    with seqpacket("imu", "state-1khz") as fast:
+        assert not select.select([fast], [], [], 0.03)[0], "IMU sent an idle backlog to the fast client"
+        fast.settimeout(0.12)
+        os.write(peer.master, pose(2001))
+        assert fast.recv(512)[8:] == pose(2001)
+    time.sleep(0.2)
+    os.write(peer.master, pose(2100))
+    with seqpacket("imu", "state") as regular:
+        regular.settimeout(0.12)
+        first = json.loads(regular.recv(4096))
+        assert first["online"] and not first["valid"], first
+        os.write(peer.master, pose(2101))
+        fresh = state_until(regular, lambda s: s["valid"], timeout=0.12)
+        assert fresh["seq"] == 2101, fresh
+    print("IMU regular and fast subscribers resumed from idle using fresh frames", flush=True)
+
 
 def event_until(stream, predicate):
     deadline = time.monotonic() + 8
@@ -261,6 +288,25 @@ def check_http():
     for path in ("/", "/static/view.css", "/static/view.js", "/static/scene.js"):
         with local_http.open(BASE + path, timeout=3) as reply:
             assert reply.status == 200 and reply.read(1)
+    with local_http.open(BASE + "/api/thermal", timeout=3) as reply:
+        thermal = json.load(reply)
+        assert set(thermal) == {"temperature_mc", "frequency_khz", "state", "max_khz", "hardware_max_khz",
+                                "cooling_state", "cooling_max_state"}
+        assert thermal["state"] in (None, "NORMAL", "WARM", "HOT", "PROTECT")
+    js = BASE + "/static/view.js"
+    with local_http.open(Request(js, headers={"Accept-Encoding": "gzip;q=0"}), timeout=3) as reply:
+        assert not reply.headers.get("Content-Encoding")
+        original = reply.read()
+    with local_http.open(Request(js, headers={"Accept-Encoding": "gzip, deflate"}), timeout=3) as reply:
+        assert reply.headers["Content-Encoding"] == "gzip" and reply.headers["Vary"] == "Accept-Encoding"
+        assert gzip.decompress(reply.read()) == original
+        tag = reply.headers["ETag"]
+    try:
+        local_http.open(Request(js, headers={"Accept-Encoding": "gzip", "If-None-Match": tag}), timeout=3).close()
+    except HTTPError as error:
+        assert error.code == 304 and not error.read()
+    else:
+        raise AssertionError("matching ETag did not return 304")
     for origin, body, expected in (("http://other.invalid", b'{"fps":19}', 403), (BASE, b"{", 400)):
         req = Request(BASE + "/api/cam/set", body, {"Origin": origin, "Content-Type": "application/json"})
         try:
@@ -269,6 +315,121 @@ def check_http():
             assert err.code == expected and not json.load(err)["ok"]
         else:
             raise AssertionError(f"expected HTTP {expected}")
+
+
+def presence(page, seq, visible=True, camera=True, expected=200, origin=BASE):
+    body = {"id": page, "seq": seq, "visible": visible, "camera": camera}
+    req = Request(BASE + "/api/view/presence", json.dumps(body).encode(),
+                  {"Origin": origin, "Content-Type": "application/json"})
+    try:
+        response = local_http.open(req, timeout=3)
+    except HTTPError as error:
+        response = error
+    with response:
+        assert response.status == expected, response.status
+        return json.load(response)
+
+
+def check_slow_page(peer):
+    page = "4" * 32
+    presence(page, 1)
+    with socket.socket() as client:
+        client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
+        client.settimeout(4)
+        client.connect(("127.0.0.1", 8080))
+        client.sendall(f"GET /api/events?module=imu&page={page} HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n".encode())
+        with http.client.HTTPResponse(client) as events:
+            events.begin()
+            assert events.status == 200
+            event_until(events, lambda s: s.get("online"))
+            os.write(peer.master, pose(800))
+            time.sleep(1.2)
+            presence(page, 2)
+            os.write(peer.master, pose(801))
+            event_until(events, lambda s: s.get("seq") == 801 and s["valid"])
+    presence(page, 3, visible=False)
+    print("Slow View reader resumed with a fresh IMU pose on the same SSE connection", flush=True)
+
+
+def check_presence():
+    first, second = "1" * 32, "2" * 32
+    runtime = Path("/run/microduck/tof")
+    assert (Path("/run/microduck/cam") / "warm.sock").is_socket()
+    assert tof_control(runtime, "set idle_sleep_ms=150")["ok"]
+
+    def asleep(state):
+        return state["state"] == "power_saved"
+
+    tof_state(runtime, asleep)
+    presence(first, 1, origin="http://other.invalid", expected=403)
+    presence("short", 1, expected=400)
+    with local_http.open(BASE + "/api/thermal", timeout=3) as reply:
+        assert reply.status == 200
+    assert asleep(tof_control(runtime, "status")["status"])
+    assert "temperature_mc" in presence(first, 1)
+    tof_state(runtime, lambda s: s["valid"])
+    presence(second, 1, camera=False)
+    with local_http.open(BASE + "/api/events?module=tof&page=" + first, timeout=4) as stream:
+        event_until(stream, lambda p: p.get("valid"))
+        presence(first, 3, visible=False)
+        presence(first, 2, expected=409)
+        try:
+            while stream.readline():
+                pass
+        except ConnectionError:
+            pass
+    time.sleep(0.35)
+    assert tof_control(runtime, "status")["status"]["valid"]
+    presence(second, 2, camera=False)
+    # Leave the SSE open as if the laptop lost its network. The lease owns it.
+    with local_http.open(BASE + "/api/events?module=tof&page=" + second, timeout=5) as stream:
+        event_until(stream, lambda p: p.get("valid"))
+        tof_state(runtime, asleep)
+    with seqpacket("tof", "state-fast") as direct:
+        assert len(direct.recv(4096)) == 609
+        presence(first, 4)
+        presence(first, 5, visible=False)
+        time.sleep(0.35)
+        assert tof_control(runtime, "status")["status"]["valid"]
+    tof_state(runtime, asleep)
+    print("View shared warm-up, hidden, stale update, lease timeout and direct subscriber passed", flush=True)
+
+
+def check_webrtc_release():
+    def post(action, payload, expected=200):
+        req = Request(BASE + "/api/cam/webrtc/" + action, json.dumps(payload).encode(),
+                      {"Origin": BASE, "Content-Type": "application/json"})
+        try:
+            response = local_http.open(req, timeout=2)
+        except HTTPError as error:
+            response = error
+        with response:
+            assert response.status == expected, (action, response.status, response.read())
+            return json.load(response)
+
+    fingerprint = ":".join(["AB"] * 32)
+    offer = {"codec": "h264", "sdp": "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
+             "a=mid:0\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1\r\n"
+             f"a=fingerprint:sha-256 {fingerprint}\r\n"}
+    sessions = [post("offer", offer)["session"] for _ in range(6)]
+    assert len(set(sessions)) == 6 and all(len(session) == 32 for session in sessions)
+    assert post("offer", offer, 503)["error"] == "viewers"
+    assert post("close", {"session": "invalid"}, 400)["error"] == "arguments"
+    assert post("close", {"session": sessions[0]})["ok"]
+    assert post("close", {"session": sessions[0]})["ok"]
+    sessions[0] = post("offer", offer)["session"]
+    assert post("offer", offer, 503)["error"] == "viewers"
+    for session in sessions:
+        assert post("close", {"session": session})["ok"]
+    page = "3" * 32
+    presence(page, 1)
+    for _ in range(6):
+        assert post("offer?page=" + page, offer)["ok"]
+    presence(page, 2, camera=False)
+    assert post("offer?page=" + page, offer, 409)["error"] == "inactive"
+    session = post("offer", offer)["session"]
+    assert post("close", {"session": session})["ok"]
+    presence(page, 3, visible=False)
 
 
 
@@ -334,6 +495,10 @@ def check_tof(config, cli=Path("/usr/bin/tofctl"), runtime=Path("/run/microduck/
     tof_state(runtime, lambda s: s["state"] == "power_saved")
     with stream("state.sock") as state:
         state_until(state, lambda s: s["valid"])
+    assert tof_control(runtime, "sleep")["status"]["state"] == "initializing"
+    with stream("state-fast.sock") as fast:
+        fast.settimeout(1)
+        assert len(fast.recv(4096)) == 609, "subscription during sleep did not wake the ToF sensor"
     assert tof_control(runtime, "mock-unplug")["ok"]
     disconnected = tof_state(runtime, lambda s: s["state"] == "sleeping")
     assert not disconnected["valid"] and "distance_mm" not in disconnected and disconnected["disconnects"] == 1
@@ -431,6 +596,9 @@ def main():
                 event_until(tof_events, lambda s: s.get("valid") and s["resolution"] == 64)
                 assert all(proc.poll() is None for proc in (view, cam, imu, tof))
             print("PTY reconnect, HTTP 200/403/400 and same-connection SSE restart recovery passed", flush=True)
+            check_webrtc_release()
+            check_slow_page(peer)
+            check_presence()
         finally:
             if peer:
                 peer.close()

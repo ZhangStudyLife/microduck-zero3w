@@ -137,6 +137,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
         if path == "/api/cam/stream.mp4":
             self.reply(200, "video/mp4", b"")
             return
+        if path == "/api/thermal":
+            self.reply_json(200, temperature_mc=76444, frequency_khz=816000, state="HOT")
+            return
         if path == "/" or path.startswith("/static/"):
             name = "index.html" if path == "/" else unquote(path.removeprefix("/static/"))
             asset = (STATIC / name).resolve()
@@ -149,7 +152,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
 
     def do_POST(self):  # noqa: N802  # BaseHTTPRequestHandler dispatches this method by HTTP verb.
         path = urlsplit(self.path).path
-        endpoint = re.fullmatch(r"/api/(gamepad|imu|cam|voice|tof)/([\w/-]+)", path)
+        endpoint = re.fullmatch(r"/api/(gamepad|imu|cam|voice|tof|view)/([\w/-]+)", path)
         if not endpoint:
             self.reply_json(404, ok=False, error="unknown endpoint")
             return
@@ -164,6 +167,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
             self.reply_json(400, ok=False, error="invalid request")
             return
         module, action = endpoint.groups()
+        if (module, action) == ("view", "presence"):
+            self.reply_json(200, temperature_mc=76444, frequency_khz=816000, state="HOT")
+            return
         self.server.posts.put((module, action, payload))
         if (module, action, payload) == ("gamepad", "rumble", STOP):
             self.reply_json(400, ok=False, error="mock rejected")
@@ -242,6 +248,41 @@ def cam(page):
     expect(page.locator("#cam-actual_fps")).to_have_text("19.5 fps")
     expect(page.locator("#cam-img")).to_be_visible()
     expect(page.locator("#cam-shot")).to_be_enabled()
+
+
+def thermal(page):
+    expect(page.locator("#thermal-status")).to_have_text("SoC 76.4 °C · 高温 · CPU 816 MHz")
+
+
+def cam_lifecycle(page):
+    image = page.locator("#cam-img")
+
+    def set_hidden(hidden):
+        page.evaluate("""hidden => {
+            Object.defineProperty(document, 'hidden', {configurable: true, value: hidden})
+            document.dispatchEvent(new Event('visibilitychange'))
+        }""", hidden)
+
+    set_hidden(True)
+    expect(image).to_be_hidden()
+    assert image.get_attribute("src") is None
+    set_hidden(False)
+    expect(image).to_be_visible()
+
+    page.evaluate("window.dispatchEvent(new PageTransitionEvent('pagehide', {persisted: true}))")
+    expect(image).to_be_hidden()
+    assert image.get_attribute("src") is None
+    page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', {persisted: true}))")
+    expect(image).to_be_visible()
+
+    page.locator("#cam-pause").click()
+    set_hidden(True)
+    set_hidden(False)
+    expect(image).to_be_hidden()
+    assert image.get_attribute("src") is None
+    page.locator("#cam-pause").click()
+    expect(image).to_be_visible()
+    page.evaluate("delete document.hidden")
 
 
 def voice(page):
@@ -389,9 +430,11 @@ def run(browser, url, posts):
         page.on("response", response)
         check("Page loads", load, page)
         if offline:
+            check("SoC temperature, thermal state and CPU frequency", thermal, page)
             check("Gamepad SSE, connected state and rumble POST", gamepad, page, posts)
             check("IMU SSE and firmware POST", imu, page, posts)
             check("Camera SSE and placeholder image", cam, page)
+            check("Camera stops when hidden and resumes only when unpaused", cam_lifecycle, page)
             check("Voice SSE, engine, stage, transcript and logs", voice, page)
             check("ToF SSE, depth views and configuration POST", tof, page, posts)
             check("Theme round-trip and WebGL2 navigation or fallback", theme_and_navigation, page)

@@ -3,6 +3,7 @@
 #include "audio_fe.hpp"
 #include "ipc.hpp"
 #include "kws.hpp"
+#include "vad_gate.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -64,13 +65,14 @@ inline bool is_cloud_asr(const string& b) {
 struct Options {
     KwsConfig kws;
     AudioFeConfig fe;
+    VadConfig vad;
     bool bench = false, verify = true, ding = true;
     int preroll = 2000, hot = 6000, chunk = 60;
     string sock = VOICE_SOCK, card = "MicroDuck", config_path = VOICE_CONFIG;
     string asr_primary = "doubao-2.0";
     string asr_secondary;
     string asr_models_dir = ASR_MODELS_DIR;
-    int asr_threads = 2;
+    int asr_threads = 1;
     std::vector<string> files;
 };
 
@@ -162,7 +164,9 @@ inline string config_json(const Options& o) {
         buf, sizeof(buf),
         R"({"kws_engine":%s,"thresh":%.3f,"boost":%.2f,"cons":%d,"cooldown_ms":%d,"threads":%d,)"
         R"("agc":%s,"gain":%.2f,"verify":%s,"ding":%s,"preroll":%d,"hot":%d,)"
-        R"("asr_primary":%s,"asr_secondary":%s,"asr_threads":%d})",
+        R"("asr_primary":%s,"asr_secondary":%s,"asr_threads":%d,)"
+        R"("vad_enabled":%s,"vad_preroll_ms":%d,"vad_hangover_ms":%d,"vad_enter_frames":%d,)"
+        R"("vad_snr_enter":%.9g,"vad_snr_exit":%.9g,"vad_min_rms":%.9g})",
         quote(o.kws.engine).c_str(),
         o.kws.effective_threshold(),
         o.kws.boost,
@@ -177,8 +181,29 @@ inline string config_json(const Options& o) {
         o.hot,
         quote(o.asr_primary).c_str(),
         quote(o.asr_secondary).c_str(),
-        o.asr_threads);
-    return n > 0 ? string(buf, static_cast<size_t>(n)) : "{}";
+        o.asr_threads,
+        o.vad.enabled ? "true" : "false",
+        o.vad.preroll_ms, o.vad.hangover_ms, o.vad.enter_frames,
+        o.vad.snr_enter, o.vad.snr_exit, o.vad.min_rms);
+    return n > 0 && static_cast<size_t>(n) < sizeof(buf) ? string(buf, static_cast<size_t>(n)) : "{}";
+}
+
+inline bool parse_vad_config(const std::unordered_map<string, string>& kv, VadConfig& vad, string& err) {
+    auto field = [&](const char* key, auto parse) {
+        auto it = kv.find(key);
+        if (it == kv.end() || parse(it->second)) return true;
+        err = string("invalid ") + key;
+        return false;
+    };
+    if (!field("vad_enabled", [&](const string& v) { return parse_bool_str(v, vad.enabled); }) ||
+        !field("vad_preroll_ms", [&](const string& v) { return parse_int_str(v, 200, 1000, vad.preroll_ms); }) ||
+        !field("vad_hangover_ms", [&](const string& v) { return parse_int_str(v, 300, 5000, vad.hangover_ms); }) ||
+        !field("vad_enter_frames", [&](const string& v) { return parse_int_str(v, 1, 10, vad.enter_frames); }) ||
+        !field("vad_snr_enter", [&](const string& v) { return parse_float_str(v, 1.0f, 100.0f, vad.snr_enter); }) ||
+        !field("vad_snr_exit", [&](const string& v) { return parse_float_str(v, 1.0f, 100.0f, vad.snr_exit); }) ||
+        !field("vad_min_rms", [&](const string& v) { return parse_float_str(v, 0.0001f, 1.0f, vad.min_rms); })) return false;
+    if (vad.snr_exit > vad.snr_enter) { err = "vad_snr_exit exceeds vad_snr_enter"; return false; }
+    return true;
 }
 
 inline void apply_kv(const std::unordered_map<string, string>& kv, Options& o,
@@ -214,7 +239,8 @@ inline void apply_kv(const std::unordered_map<string, string>& kv, Options& o,
     if ((it = kv.find("threads")) != kv.end()) {
         int v;
         if (!parse_int_str(it->second, 1, 4, v)) { err = "invalid threads"; return; }
-        if (next.kws.threads != v) { next.kws.threads = v; kws_changed = true; }
+        // Accept old configuration files with a thread count above one.
+        next.kws.threads = 1;
     }
     if ((it = kv.find("agc")) != kv.end()) {
         bool v;
@@ -247,8 +273,11 @@ inline void apply_kv(const std::unordered_map<string, string>& kv, Options& o,
         next.asr_secondary = it->second;
     }
     if ((it = kv.find("asr_threads")) != kv.end()) {
-        if (!parse_int_str(it->second, 1, 4, next.asr_threads)) { err = "invalid asr_threads"; return; }
+        int v;
+        if (!parse_int_str(it->second, 1, 4, v)) { err = "invalid asr_threads"; return; }
+        next.asr_threads = 1;
     }
+    if (!parse_vad_config(kv, next.vad, err)) return;
     if (next.asr_secondary == next.asr_primary) next.asr_secondary.clear();
     if (next.asr_primary != "doubao-2.0") next.verify = false;
     o = std::move(next);

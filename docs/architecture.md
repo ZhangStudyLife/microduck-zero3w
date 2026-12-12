@@ -8,7 +8,7 @@
 
 | 服务 | 干什么用 | Socket（位于 `/run/microduck/`） |
 | --- | --- | --- |
-| `microduck-cam` | IMX219 采集与 MPP 硬件编码 | `cam/state.sock`、`control.sock`、`stream.sock` |
+| `microduck-cam` | IMX219 采集与 MPP 硬件编码 | `cam/state.sock`、`control.sock`、`warm.sock`、`stream.sock` |
 | `microduck-imu` | 读取和配置 AT32 串口 IMU | `imu/state.sock`、`state-1khz.sock`、`control.sock` |
 | `microduck-tof` | VL53L8CX 测距、热插拔与配置 | `tof/state.sock`、`state-fast.sock`、`control.sock` |
 | `microduck-gamepad` | 读蓝牙手柄输入、发振动 | `gamepad/state.sock`、`state-1khz.sock`、`control.sock` |

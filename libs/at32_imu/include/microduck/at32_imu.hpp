@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 
 struct At32ImuState {
     std::uint32_t seq{}, time_us{};
@@ -97,6 +98,8 @@ public:
     // Returns the latest decoded frame from a read batch.
     // On failure, state is unchanged and errno is set (including ETIMEDOUT).
     bool read(At32ImuState& state, int timeout_ms = 200);
+    bool discard_input();
+    std::optional<std::uint32_t> received_bytes() const;
 
     // Command results: 0 success, positive MCU result, -1 host error (errno).
     // Call methods sequentially on the same port.

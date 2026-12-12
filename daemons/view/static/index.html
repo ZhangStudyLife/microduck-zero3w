@@ -10,6 +10,20 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='9' fill='%231d1d1f'/%3E%3Crect x='9.5' y='9.5' width='13' height='13' rx='4' fill='%230071e3'/%3E%3C/svg%3E">
   <script>
     (function () {
+      // Start hardware in parallel with the deferred scripts. Each tab owns its own lease.
+      const bytes = crypto.getRandomValues(new Uint8Array(16));
+      const id = Array.from(bytes, n => n.toString(16).padStart(2, "0")).join("");
+      let seq = 0;
+      function send(visible, camera, signal) {
+        return fetch("/api/view/presence", {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          keepalive: !visible, signal,
+          body: JSON.stringify({id, seq: ++seq, visible, camera})
+        }).then(r => r.ok ? r.json() : null).catch(() => null);
+      }
+      window.microduckPresence = {id, send, first: document.hidden ? null : send(true, true)};
+    })();
+    (function () {
       try {
         var saved = localStorage.getItem("microduck-theme");
         var theme = saved === "dark" ? "dark" : "light";

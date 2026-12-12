@@ -33,6 +33,7 @@ public:
     bool open(const KwsConfig& cfg);
     bool feed(const int16_t* pcm16k, size_t frames, KwsHit& hit, float* peak_score = nullptr);
     void reset();
+    void prime_silence(uint64_t skipped_samples);
     void close();
 
 private:
