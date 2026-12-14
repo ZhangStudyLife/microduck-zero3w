@@ -201,14 +201,26 @@ static void s288_spi() {
     int tx[2], rx[2];
     assert(pipe(tx) == 0 && socketpair(AF_UNIX, SOCK_SEQPACKET, 0, rx) == 0);
     std::thread peer([&] {
-        uint8_t bits[30];
+        uint8_t bits[64];
         assert(read(tx[0], bits, sizeof bits) == sizeof bits);
-        assert(std::all_of(bits, bits + 4, [](uint8_t b) { return b == 0xff; }) && bits[29] == 0xff);
-        auto bit = [&](int n) { return (bits[4 + n/8] >> (7 - n%8)) & 1; };
+        assert(std::all_of(bits, bits + 13, [](uint8_t b) { return b == 0xff; }) && bits[63] == 0xff);
+        auto spi_bit = [&](int n) { return (bits[13 + n/8] >> (7 - n%8)) & 1; };
+        uint8_t uart[200];
         for (int i = 0; i < 20; ++i) {
-            assert(bit(i*10) == 0 && bit(i*10 + 9) == 1);
-            for (int b = 0; b < 8; ++b) assert(bit(i*10 + b + 1) == ((command[i] >> b) & 1));
+            const unsigned frame = 0x200u | (unsigned(command[i]) << 1);
+            for (int b = 0; b < 10; ++b) uart[i * 10 + b] = uint8_t((frame >> b) & 1u);
         }
+        int pre_emphasized = 0, isolated_zeros = 0;
+        for (int k = 0; k < 200; ++k) {
+            const int prev = k ? uart[k - 1] : 1;
+            const int cur = uart[k];
+            const int next = (k + 1 < 200) ? uart[k + 1] : 1;
+            const int expected_second = (!prev && !cur && next) ? 1 : cur;
+            if (!prev && !cur && next) ++pre_emphasized;
+            if (prev && !cur && next) ++isolated_zeros;
+            assert(spi_bit(2 * k) == cur && spi_bit(2 * k + 1) == expected_second);
+        }
+        assert(pre_emphasized > 0 && isolated_zeros > 0);
         // A stale valid reply precedes our echo. Only the split reply following it counts.
         std::array<uint8_t, 128> window{};
         std::copy(feedback.begin(), feedback.end(), window.begin());

@@ -36,12 +36,27 @@ uint32_t crc(const uint8_t* p, int n) {
 bool fits(double v, double scale, double low, double high) {
     return std::isfinite(v) && v >= low/scale && v <= high/scale;
 }
-void encode_spi(const uint8_t tx[20], uint8_t spi[30]) {
-    spi[0] = spi[1] = spi[2] = spi[3] = spi[29] = 0xff;
-    std::memset(spi+4,0,25);
-    for (int j = 0; j < 200; ++j) {
-        unsigned frame = 0x200 | (unsigned(tx[j/10]) << 1);
-        spi[4+j/8] |= ((frame >> (j%10)) & 1) << (7-j%8);
+void encode_spi(const uint8_t tx[20], uint8_t spi[64]) {
+    std::memset(spi, 0xff, 64);
+    std::memset(spi + 13, 0, 50);
+    uint8_t bits[200];
+    for (int i = 0; i < 20; ++i) {
+        const unsigned frame = 0x200u | (unsigned(tx[i]) << 1);
+        for (int b = 0; b < 10; ++b) bits[i * 10 + b] = uint8_t((frame >> b) & 1u);
+    }
+    auto set = [&](int index, uint8_t value) {
+        if (value) spi[13 + index / 8] |= uint8_t(1u << (7 - (index % 8)));
+    };
+    for (int k = 0; k < 200; ++k) {
+        const uint8_t prev = k ? bits[k - 1] : 1u;
+        const uint8_t cur = bits[k];
+        const uint8_t next = (k + 1 < 200) ? bits[k + 1] : 1u;
+        // 12 MHz 2x oversampling (64-byte PL330 DMA): advance the 0->1 release by half a bit
+        // (83.3 ns) after consecutive lows to compensate passive open-drain pull-up rise lag
+        // while keeping isolated low bits (1-0-1) at full 166.7 ns width.
+        const uint8_t second = (!prev && !cur && next) ? 1u : cur;
+        set(2 * k, cur);
+        set(2 * k + 1, second);
     }
 }
 ssize_t chunk(int fd, uint8_t* data, size_t size, bool writing, Clock::time_point end) {
@@ -75,7 +90,7 @@ bool valid_reply(const uint8_t* p, unsigned id) {
 
 bool s288::exchange_spi(int tx_fd, int rx_fd, const uint8_t (&command)[20], uint8_t (&reply)[26],
                         unsigned id, Clock::time_point deadline) {
-    uint8_t bits[30];
+    uint8_t bits[64];
     encode_spi(command, bits);
     const ssize_t sent = ::write(tx_fd, bits, sizeof bits);
     if (sent != sizeof bits) { if (sent >= 0) errno = EIO; return false; }
@@ -113,18 +128,21 @@ void S288Bus::close() {
 }
 bool S288Bus::open(const char* rx_device, const char* tx_spi) {
     close();
+    const bool use_spi = tx_spi && *tx_spi;
     rx_fd_ = ::open(rx_device,O_RDWR|O_NOCTTY|O_NONBLOCK|O_CLOEXEC);
     if (rx_fd_ < 0) return false;
     termios2 config{};
     if (ioctl(rx_fd_,TCGETS2,&config) < 0) { close(); return false; }
     config.c_iflag = config.c_oflag = config.c_lflag = 0;
     config.c_cflag = BOTHER|CS8|CLOCAL|CREAD;
-    config.c_ispeed = config.c_ospeed = 6000000;
+    // On the HAT open-drain bus, 6.25 Mbps (exact 100 MHz / 16 integer UART4 clock) centers
+    // RX sampling inside narrowed low pulses without fractional clock jitter.
+    config.c_ispeed = config.c_ospeed = use_spi ? 6250000 : 6000000;
     config.c_cc[VMIN] = config.c_cc[VTIME] = 0;
     if (ioctl(rx_fd_,TCSETS2,&config) < 0) { close(); return false; }
-    if (tx_spi && *tx_spi) {
+    if (use_spi) {
         tx_fd_ = ::open(tx_spi,O_RDWR|O_CLOEXEC);
-        uint8_t mode = 0, bits = 8; uint32_t speed = 6000000;
+        uint8_t mode = 0, bits = 8; uint32_t speed = 12000000;
         if (tx_fd_ < 0 || ioctl(tx_fd_,SPI_IOC_WR_MODE,&mode) < 0 || ioctl(tx_fd_,SPI_IOC_WR_BITS_PER_WORD,&bits) < 0
             || ioctl(tx_fd_,SPI_IOC_WR_MAX_SPEED_HZ,&speed) < 0) { close(); return false; }
     }
