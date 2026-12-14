@@ -53,7 +53,11 @@ bool LinuxSpidevTransport::open(const std::string& device, int hz) {
     if (hz < spi_min_hz || hz > spi_max_hz) return false;
     fd_ = ::open(device.c_str(), O_RDWR | O_CLOEXEC);
     if (fd_ < 0) return false;
-    const uint8_t mode = SPI_MODE_3, bits = 8, lsb_first = 0;
+    // Both Mode 0 (CPOL=0, CPHA=0) and Mode 3 (CPOL=1, CPHA=1) sample MOSI on
+    // SCLK rising edges and launch MISO on falling edges. On RK3566 SPI3 +
+    // VL53L8CX, Mode 3 suffers a 1-bit shift after cold power-on (turning reads
+    // into writes), whereas Mode 0 matches the idle-low clock reset state cleanly.
+    const uint8_t mode = SPI_MODE_0, bits = 8, lsb_first = 0;
     const auto speed = static_cast<uint32_t>(hz);
     if (ioctl(fd_, SPI_IOC_WR_MODE, &mode) < 0 ||
         ioctl(fd_, SPI_IOC_WR_BITS_PER_WORD, &bits) < 0 ||

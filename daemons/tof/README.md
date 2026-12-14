@@ -1,6 +1,6 @@
 # VL53L8CX SPI ToF
 
-`microduck-tof` 通过 SPI3-M1 CS0 读取 VL53L8CX，默认使用 SPI Mode 3、3 MHz、8×8、15 Hz。4×4 支持配置到 60 Hz。随包提供的 `/etc/microduck/tof.conf` 默认在无订阅 5 秒后休眠，显式设置 `idle_sleep_ms=0` 可关闭自动休眠。SPI 范围 500 kHz–3 MHz，上限见 [ST DS14161 表 8](https://www.st.com/resource/en/datasheet/vl53l8cx.pdf#page=17)。
+`microduck-tof` 通过 SPI3-M1 CS0 读取 VL53L8CX，默认使用 SPI Mode 0（与 Mode 3 同为上升沿采样、下降沿输出，可避开 RK3566 SPI3 冷上电 `CPOL=1` 1-bit 移位问题）、3 MHz、8×8、15 Hz。4×4 支持配置到 60 Hz。随包提供的 `/etc/microduck/tof.conf` 默认在无订阅 5 秒后休眠，显式设置 `idle_sleep_ms=0` 可关闭自动休眠。SPI 范围 500 kHz–3 MHz，上限见 [ST DS14161 表 8](https://www.st.com/resource/en/datasheet/vl53l8cx.pdf#page=17)。
 
 | HAT J3（GH1.25-8P） | 网络 | Zero 3W 40-pin / HAT 电路 |
 | --- | --- | --- |

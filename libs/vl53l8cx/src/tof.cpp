@@ -241,8 +241,8 @@ bool TofSensor::probe_alive() {
     constexpr uint8_t page0 = 0, page2 = 2;
     std::array<uint8_t, 2> ids{};
     bool alive = false;
-    // Retry once on the open handle: after boot or idle, the first Mode 3 page
-    // switch can glitch before SCLK polarity settles.
+    // Retry once on the open handle so a single post-boot or post-idle bus
+    // glitch does not falsely mark a connected sensor offline.
     for (int attempt = 0; attempt < 2 && !alive; ++attempt) {
         if (!spi.write_regs(0x7fff, &page0, 1) || !spi.read_regs(0, ids.data(), ids.size())) {
             alive = false;

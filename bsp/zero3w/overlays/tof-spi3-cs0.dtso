@@ -25,7 +25,5 @@
         status = "okay";
         reg = <0>;
         spi-max-frequency = <3000000>;
-        spi-cpol;
-        spi-cpha;
     };
 };

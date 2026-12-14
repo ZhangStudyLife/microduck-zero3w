@@ -25,7 +25,7 @@ extern "C" int wrap_ioctl(int, unsigned long request, ...) {
     const void* argument = va_arg(args, void*);
     va_end(args);
     if (fail_ioctl) return -1;
-    if (request == SPI_IOC_WR_MODE) assert(*static_cast<const uint8_t*>(argument) == SPI_MODE_3);
+    if (request == SPI_IOC_WR_MODE) assert(*static_cast<const uint8_t*>(argument) == SPI_MODE_0);
     else if (request == SPI_IOC_WR_BITS_PER_WORD) assert(*static_cast<const uint8_t*>(argument) == 8);
     else if (request == SPI_IOC_WR_LSB_FIRST) assert(*static_cast<const uint8_t*>(argument) == 0);
     else if (request == SPI_IOC_WR_MAX_SPEED_HZ) assert(*static_cast<const uint32_t*>(argument) == 3000000);
@@ -219,7 +219,7 @@ void probe() {
     bus.close();
     assert(!bus.is_open());
 
-    // First Mode 3 transfer can return 0x00, 0x00 before CPOL=1 settles; retry recovers on open handle.
+    // First transfer after boot or idle can return 0x00, 0x00; retry recovers on open handle.
     struct GlitchOnceTransport final : SpiTransport {
         bool open(const std::string&, int) override { open_ = true; return true; }
         void close() override { open_ = false; }
