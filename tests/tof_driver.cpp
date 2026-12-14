@@ -218,6 +218,30 @@ void probe() {
     assert(!sensor.probe_alive() && !sensor.soft_stop_and_init());
     bus.close();
     assert(!bus.is_open());
+
+    // First Mode 3 transfer can return 0x00, 0x00 before CPOL=1 settles; retry recovers on open handle.
+    struct GlitchOnceTransport final : SpiTransport {
+        bool open(const std::string&, int) override { open_ = true; return true; }
+        void close() override { open_ = false; }
+        bool is_open() const override { return open_; }
+        bool read_regs(uint16_t reg, uint8_t* data, size_t size) override {
+            if (!open_ || reg != 0 || size != 2) return false;
+            if (reads_++ == 0) {
+                data[0] = 0x00;
+                data[1] = 0x00;
+            } else {
+                data[0] = 0xf0;
+                data[1] = 0x0c;
+            }
+            return true;
+        }
+        bool write_regs(uint16_t, const uint8_t*, size_t) override { return open_; }
+        void sleep_ms(unsigned) override {}
+        bool open_ = false;
+        int reads_ = 0;
+    } glitch_bus;
+    TofSensor glitch_sensor(glitch_bus);
+    assert(glitch_bus.open("", 3000000) && glitch_sensor.probe_alive() && glitch_bus.reads_ == 2);
 }
 
 void service_logic() {
@@ -239,6 +263,48 @@ void service_logic() {
     assert(probe_state(TofState::Ranging, false) == TofState::Sleeping);
     assert(probe_delay(TofState::Debouncing, 0) == 80ms && probe_delay(TofState::PowerSaved, 0) == 2s);
     assert(probe_delay(TofState::Sleeping, 4) == 500ms && probe_delay(TofState::Sleeping, 5) == 1s);
+
+    // Fallback probe logic: fast path, 1 MHz recovery unlocking 3 MHz, fallback-only, and offline.
+    {
+        int speed = 0;
+        std::vector<int> opens;
+        auto open_at = [&](int hz) {
+            speed = hz;
+            opens.push_back(hz);
+            return true;
+        };
+        assert(probe_with_fallback(3000000, open_at, [&] { return speed == 3000000; }) == ProbeOutcome::Ok);
+        assert(opens.size() == 1 && opens[0] == 3000000);
+        assert(probe_ok(ProbeOutcome::Ok) && probe_ok(ProbeOutcome::Recovered));
+        assert(!probe_ok(ProbeOutcome::Offline) && !probe_ok(ProbeOutcome::FallbackOnly));
+
+        opens.clear();
+        bool unlocked = false;
+        const auto recovered = probe_with_fallback(3000000, open_at, [&] {
+            if (speed == spi_probe_fallback_hz) {
+                unlocked = true;
+                return true;
+            }
+            return unlocked;
+        });
+        assert(recovered == ProbeOutcome::Recovered);
+        assert((opens == std::vector<int>{3000000, spi_probe_fallback_hz, 3000000}));
+
+        opens.clear();
+        const auto fallback_only = probe_with_fallback(3000000, open_at, [&] {
+            return speed == spi_probe_fallback_hz;
+        });
+        assert(fallback_only == ProbeOutcome::FallbackOnly);
+        assert((opens == std::vector<int>{3000000, spi_probe_fallback_hz, 3000000}));
+
+        opens.clear();
+        assert(probe_with_fallback(3000000, open_at, [] { return false; }) == ProbeOutcome::Offline);
+        assert((opens == std::vector<int>{3000000, spi_probe_fallback_hz}));
+
+        opens.clear();
+        assert(probe_with_fallback(spi_probe_fallback_hz, open_at, [] { return false; }) == ProbeOutcome::Offline);
+        assert((opens == std::vector<int>{spi_probe_fallback_hz}));
+    }
     assert(stream_advance(255, 0) == 1 && stream_advance(211, 215) == 1 && stream_advance(251, 127) == 1);
     assert(stream_advance(10, 10) == 0 && stream_advance(10, 255) == 0);
     TofConfig config;

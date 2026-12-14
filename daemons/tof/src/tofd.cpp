@@ -116,9 +116,26 @@ class Chip {
 public:
     explicit Chip(bool mock) : mock_(mock), driver_(spi_) {}
 
-    bool probe(const TofConfig& config) {
-        if (mock_) return present_;
-        return open(config) && driver_.probe_alive();
+    ProbeOutcome probe(const TofConfig& config) {
+        if (mock_) return present_ ? ProbeOutcome::Ok : ProbeOutcome::Offline;
+        const auto outcome = probe_with_fallback(
+            config.spi_hz,
+            [&](int hz) { return open_speed(config.device, hz); },
+            [&] { return driver_.probe_alive(); });
+        if (outcome == ProbeOutcome::Recovered) {
+            logged_fallback_only_ = false;
+            std::cerr << "tofd: SPI probe recovered via " << spi_probe_fallback_hz
+                      << " Hz fallback; resuming " << config.spi_hz << " Hz\n";
+        } else if (outcome == ProbeOutcome::FallbackOnly) {
+            if (!logged_fallback_only_) {
+                logged_fallback_only_ = true;
+                std::cerr << "tofd: sensor responded at " << spi_probe_fallback_hz
+                          << " Hz but failed at " << config.spi_hz << " Hz\n";
+            }
+        } else {
+            logged_fallback_only_ = false;
+        }
+        return outcome;
     }
 
     bool change(Job job, const TofConfig& config, bool reconfigure) {
@@ -174,21 +191,31 @@ public:
 
     void mock_present(bool present) { present_ = present; }
 
-    void disconnect() { spi_.close(); }
+    void disconnect() {
+        spi_.close();
+        speed_ = 0;
+    }
 
     void shutdown() {
         if (!mock_ && spi_.is_open()) driver_.stop_ranging();
     }
 
 private:
-    bool open(const TofConfig& config) {
-        if (spi_.is_open() && speed_ == config.spi_hz) return true;
-        speed_ = config.spi_hz;
-        return spi_.open(config.device, speed_);
+    bool open_speed(const std::string& device, int hz) {
+        if (spi_.is_open() && speed_ == hz) return true;
+        if (!spi_.open(device, hz)) {
+            speed_ = 0;
+            return false;
+        }
+        speed_ = hz;
+        return true;
     }
+
+    bool open(const TofConfig& config) { return open_speed(config.device, config.spi_hz); }
 
     bool mock_;
     bool present_ = true;
+    bool logged_fallback_only_ = false;
     int speed_ = 0;
     Time next_mock_frame_{};
     uint8_t mock_stream_ = 0;
@@ -366,7 +393,7 @@ void Service::finish(Time now) {
     const bool wake_after_sleep = std::exchange(wake_after_sleep_, false);
     if (!job_.get()) {
         ++status_.spi_errors;
-        offline(now, "sensor operation failed", was_online_ && !chip_.probe(config_));
+        offline(now, "sensor operation failed", was_online_ && !probe_ok(chip_.probe(config_)));
         return;
     }
     if (operation_ == Job::Sleep) {
@@ -390,17 +417,21 @@ void Service::finish(Time now) {
 }
 
 void Service::probe(Time now) {
-    const bool alive = chip_.probe(config_);
+    const auto outcome = chip_.probe(config_);
+    const bool alive = probe_ok(outcome);
     const auto next = probe_state(status_.state, alive);
     if (!alive) {
         absent_ = std::min(5u, absent_ + 1);
-        offline(now, "-", online(status_.state));
+        if (outcome == ProbeOutcome::FallbackOnly) ++status_.spi_errors;
+        const std::string_view error = outcome == ProbeOutcome::FallbackOnly ? "spi speed probe failed" : "-";
+        offline(now, error, online(status_.state));
     } else if (next == TofState::Initializing) {
         absent_ = 0;
         launch(Job::Init);
     } else {
         absent_ = 0;
         status_.state = next;
+        status_.error = "-";
         due_ = now + probe_delay(next, 0);
         publish(now);
     }
@@ -475,14 +506,14 @@ std::string_view Service::command(std::string_view message, Time now) {
         if (!save_config(config_path_, config_)) return R"({"ok":false,"error":"save"})";
         break;
     case Command::Reset:
-        if (!chip_.probe(config_)) {
+        if (!probe_ok(chip_.probe(config_))) {
             offline(now, "-", online(status_.state));
             return offline_reply;
         }
         launch(Job::Init);
         break;
     case Command::Scan:
-        if (status_.state == TofState::Ranging && chip_.probe(config_)) break;
+        if (status_.state == TofState::Ranging && probe_ok(chip_.probe(config_))) break;
         probe(now);
         break;
     case Command::Sleep:

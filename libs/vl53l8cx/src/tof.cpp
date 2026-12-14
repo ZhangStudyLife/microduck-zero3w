@@ -240,9 +240,18 @@ bool TofSensor::probe_alive() {
     auto& spi = impl_->bus.spi;
     constexpr uint8_t page0 = 0, page2 = 2;
     std::array<uint8_t, 2> ids{};
-    const bool read = spi.write_regs(0x7fff, &page0, 1) && spi.read_regs(0, ids.data(), ids.size());
+    bool alive = false;
+    // Retry once on the open handle: after boot or idle, the first Mode 3 page
+    // switch can glitch before SCLK polarity settles.
+    for (int attempt = 0; attempt < 2 && !alive; ++attempt) {
+        if (!spi.write_regs(0x7fff, &page0, 1) || !spi.read_regs(0, ids.data(), ids.size())) {
+            alive = false;
+            break;
+        }
+        alive = ids[0] == 0xf0 && ids[1] == 0x0c;
+    }
     const bool restored = spi.write_regs(0x7fff, &page2, 1);
-    return read && restored && ids[0] == 0xf0 && ids[1] == 0x0c;
+    return alive && restored;
 }
 
 bool TofSensor::soft_stop_and_init() {

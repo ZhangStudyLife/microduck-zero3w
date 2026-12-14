@@ -43,6 +43,23 @@ inline std::chrono::milliseconds probe_delay(TofState state, unsigned misses) {
 
 inline bool online(TofState state) { return state == TofState::Ranging || state == TofState::PowerSaved; }
 
+enum class ProbeOutcome { Offline, Ok, Recovered, FallbackOnly };
+
+inline bool probe_ok(ProbeOutcome outcome) {
+    return outcome == ProbeOutcome::Ok || outcome == ProbeOutcome::Recovered;
+}
+
+template <typename OpenAt, typename Probe>
+ProbeOutcome probe_with_fallback(int configured_hz, OpenAt&& open_at, Probe&& probe_alive) {
+    if (open_at(configured_hz) && probe_alive()) return ProbeOutcome::Ok;
+    if (configured_hz <= spi_probe_fallback_hz) return ProbeOutcome::Offline;
+    if (!open_at(spi_probe_fallback_hz) || !probe_alive()) return ProbeOutcome::Offline;
+    // A 1 MHz probe can synchronize a cold-booted bus; confirm the configured
+    // speed now responds before handing off to firmware init or ranging.
+    if (open_at(configured_hz) && probe_alive()) return ProbeOutcome::Recovered;
+    return ProbeOutcome::FallbackOnly;
+}
+
 // VL53L8CX increments streamcount per internal 4x4 sub-frame (+4 in 8x8 mode)
 // and wraps non-uniformly (e.g. 251 -> 127). Match ST ULD's change-token check.
 inline unsigned stream_advance(uint8_t previous, uint8_t current) {

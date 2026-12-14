@@ -14,6 +14,7 @@ enum class RangingMode { Continuous, Autonomous };
 enum class TofState { Sleeping, Debouncing, Initializing, Ranging, PowerSaved, Error };
 
 inline constexpr int spi_min_hz = 500000;
+inline constexpr int spi_probe_fallback_hz = 1000000;
 inline constexpr int spi_max_hz = 3000000;
 
 struct TofConfig {
