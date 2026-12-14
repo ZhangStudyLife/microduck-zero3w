@@ -1,7 +1,20 @@
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(VIEW REQUIRED IMPORTED_TARGET libevent json-c libsrtp2)
 add_executable(microduck-view src/web.cpp src/cam_stream.cpp src/cam_webrtc.cpp)
-target_link_libraries(microduck-view PRIVATE microduck_ipc PkgConfig::VIEW OpenSSL::SSL OpenSSL::Crypto ZLIB::ZLIB)
+target_link_libraries(microduck-view PRIVATE microduck_ipc microduck::tof PkgConfig::VIEW OpenSSL::SSL OpenSSL::Crypto ZLIB::ZLIB)
 target_include_directories(microduck-view PRIVATE ${PROJECT_SOURCE_DIR}/libs/at32_imu/include)
 install(TARGETS microduck-view DESTINATION ${daemon_dir})
 install(DIRECTORY static DESTINATION ${CMAKE_INSTALL_DATADIR}/microduck/view)
+find_program(GZIP gzip REQUIRED)
+foreach(asset view.js view.css scene.js)
+    set(source "${CMAKE_CURRENT_SOURCE_DIR}/static/${asset}")
+    set(copy "${CMAKE_CURRENT_BINARY_DIR}/${asset}")
+    add_custom_command(OUTPUT "${copy}.gz"
+        COMMAND ${CMAKE_COMMAND} -E copy "${source}" "${copy}"
+        COMMAND "${GZIP}" -9nf "${copy}"
+        DEPENDS "${source}" VERBATIM)
+    list(APPEND compressed "${copy}.gz")
+endforeach()
+add_custom_target(view-assets DEPENDS ${compressed})
+add_dependencies(microduck-view view-assets)
+install(FILES ${compressed} DESTINATION ${CMAKE_INSTALL_DATADIR}/microduck/view/static)

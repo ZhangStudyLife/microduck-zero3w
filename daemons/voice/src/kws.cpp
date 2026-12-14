@@ -118,6 +118,21 @@ struct KwsEngine::Impl {
         }
     }
 
+    void prime_silence(uint64_t skipped_samples) {
+        // Zipformer c16 advances by 32 input feature frames at 10 ms each.
+        // The c8 cadence divides that period. TCN advances by its waveform stride.
+        static constexpr std::array<float, 5120> silence{};
+        const auto padding = skipped_samples % (tcn ? stride : silence.size());
+        if (!padding) return;
+        samples_seen += padding;
+        if (tcn) {
+            std::fill_n(tcn->audio.begin(), padding, 0.0f);
+            tcn->filled = padding;
+        } else {
+            SherpaOnnxOnlineStreamAcceptWaveform(stream, 16000, silence.data(), padding);
+        }
+    }
+
     void open_sherpa() {
         const auto& name = cfg.engine;
         bool en = name == "sherpa-en-int8" || name == "sherpa-en-fp32";
@@ -231,4 +246,5 @@ bool KwsEngine::feed(const int16_t* pcm, size_t frames, KwsHit& hit, float* peak
     return found;
 }
 void KwsEngine::reset() { impl_->reset(); }
+void KwsEngine::prime_silence(uint64_t skipped_samples) { impl_->prime_silence(skipped_samples); }
 void KwsEngine::close() { impl_.reset(); }

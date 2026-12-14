@@ -139,7 +139,7 @@ CamStream::CamStream(event_base* base) : base_(base),
 }
 CamStream::~CamStream() { close_source(); event_free(retry_); evbuffer_free(chunk_); }
 
-void CamStream::attach(evhttp_request* req, bool mjpeg) {
+void CamStream::attach(evhttp_request* req, bool mjpeg, std::string_view page) {
     if (total_viewers() >= 6) return respond(req, 503, R"({"ok":false,"error":"viewers"})");
     auto* headers = evhttp_request_get_output_headers(req);
     evhttp_add_header(headers, "Cache-Control", "no-store");
@@ -152,10 +152,17 @@ void CamStream::attach(evhttp_request* req, bool mjpeg) {
     evhttp_connection_set_closecb(conn, [](evhttp_connection* c, void* arg) {
         static_cast<CamStream*>(arg)->detach(c);
     }, this);
-    viewers_.push_back({conn, req, mjpeg});
+    viewers_.push_back({conn, req, std::string(page), mjpeg});
     evhttp_send_reply_start(req, 200, nullptr);
     if (fd_ >= 0 && !mjpeg) request_keyframe();
     on_webrtc_change();
+}
+
+void CamStream::release(std::string_view page) {
+    for (auto it = viewers_.begin(); it != viewers_.end();) {
+        auto& viewer = *it++;
+        if (viewer.page == page) evhttp_connection_free(viewer.conn);
+    }
 }
 
 void CamStream::request_keyframe() {
@@ -165,8 +172,10 @@ void CamStream::request_keyframe() {
 
 size_t CamStream::total_viewers() const { return viewers_.size() + (webrtc_ ? webrtc_->size() : 0); }
 
+bool CamStream::has_viewer() const { return !viewers_.empty() || (webrtc_ && webrtc_->has_connected_peer()); }
+
 void CamStream::on_webrtc_change() {
-    if (!total_viewers()) close_source();
+    if (!has_viewer()) close_source();
     else if (fd_ < 0 && !evtimer_pending(retry_, nullptr)) open_source();
 }
 
@@ -175,7 +184,7 @@ void CamStream::detach(evhttp_connection* conn) {
     if (it == viewers_.end()) return;
     if (!evhttp_request_get_connection(it->req)) evhttp_request_free(it->req);
     viewers_.erase(it);
-    if (!total_viewers()) close_source();
+    if (!has_viewer()) close_source();
 }
 
 void CamStream::open_source() {
@@ -255,7 +264,7 @@ void CamStream::read_source() {
         evhttp_send_reply_end(v.req);
     }
     viewers_.remove_if([](const Viewer& v) { return v.started; });
-    if (total_viewers()) evtimer_add(retry_, &second);
+    if (has_viewer()) evtimer_add(retry_, &second);
 }
 
 void CamStream::frame(const CamFrameDesc& d) {
@@ -327,5 +336,5 @@ void CamStream::frame(const CamFrameDesc& d) {
         }
         evhttp_send_reply_chunk(v.req, chunk_);
     }
-    if (!total_viewers()) close_source();
+    if (!has_viewer()) close_source();
 }

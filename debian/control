@@ -19,7 +19,7 @@ Description: Board overlays, boot configuration and hardware setup for Radxa Zer
 Package: libmicroduck0
 Architecture: arm64
 Depends: ${misc:Depends}, ${shlibs:Depends}, gstreamer1.0-tools, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good
-Description: MicroDuck servo, IMU, audio and speech shared libraries
+Description: MicroDuck servo, IMU, ToF, audio and speech shared libraries
  Part of the MicroDuck robot software for Debian Bookworm on RK3566.
 
 Package: libmicroduck-dev
@@ -65,9 +65,15 @@ Depends: ${misc:Depends}, ${shlibs:Depends}, microduck-bsp-zero3w (= ${binary:Ve
 Description: MicroDuck web console and camera streaming frontend
  Part of the MicroDuck robot software for Debian Bookworm on RK3566.
 
+Package: microduck-tof
+Architecture: arm64
+Depends: ${misc:Depends}, ${shlibs:Depends}, microduck-bsp-zero3w (= ${binary:Version}), python3
+Description: VL53L8CX SPI multizone ranging and hotplug service
+ Part of the MicroDuck robot software for Debian Bookworm on RK3566.
+
 Package: microduck-zero3w-full
 Architecture: arm64
-Depends: ${misc:Depends}, microduck-bsp-zero3w (= ${binary:Version}), libmicroduck0 (= ${binary:Version}), microduck-tools (= ${binary:Version}), microduck-cam (= ${binary:Version}), microduck-imu (= ${binary:Version}), microduck-gamepad (= ${binary:Version}), microduck-voice (= ${binary:Version}), microduck-view (= ${binary:Version}), microduck-control (= ${binary:Version})
+Depends: ${misc:Depends}, microduck-bsp-zero3w (= ${binary:Version}), libmicroduck0 (= ${binary:Version}), microduck-tools (= ${binary:Version}), microduck-cam (= ${binary:Version}), microduck-imu (= ${binary:Version}), microduck-gamepad (= ${binary:Version}), microduck-voice (= ${binary:Version}), microduck-view (= ${binary:Version}), microduck-control (= ${binary:Version}), microduck-tof (= ${binary:Version})
 Description: Complete MicroDuck runtime for Radxa Zero 3W
  Installs board support, application services, joint control and hardware tools.
 

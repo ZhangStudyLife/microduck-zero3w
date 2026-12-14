@@ -1,8 +1,10 @@
-"""Exercise the three installed daemons as their service user in the Radxa rootfs."""
+"""Exercise installed daemons as their service user in the Radxa rootfs."""
 import binascii
 import errno
 import fcntl
 from contextlib import ExitStack
+import gzip
+import http.client
 import json
 import os
 from pathlib import Path
@@ -12,6 +14,7 @@ import socket
 import struct
 import subprocess
 import tempfile
+import sys
 import threading
 import time
 import tty
@@ -190,6 +193,31 @@ def check_imu(peer):
         print(f"IMU accepted 240 ordered fast packets, rejected bad CRC, "
               f"state {len(snapshots)/elapsed:.1f} Hz", flush=True)
 
+    # Resume from idle with buffered poses. Both sockets must see only fresh samples.
+    time.sleep(0.2)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as control:
+        control.bind("")
+        control.settimeout(0.12)
+        control.connect("/run/microduck/imu/control.sock")
+        control.sendall(b"firmware")
+        assert json.loads(control.recv(4096))["ok"]
+    os.write(peer.master, pose(2000))
+    with seqpacket("imu", "state-1khz") as fast:
+        assert not select.select([fast], [], [], 0.03)[0], "IMU sent an idle backlog to the fast client"
+        fast.settimeout(0.12)
+        os.write(peer.master, pose(2001))
+        assert fast.recv(512)[8:] == pose(2001)
+    time.sleep(0.2)
+    os.write(peer.master, pose(2100))
+    with seqpacket("imu", "state") as regular:
+        regular.settimeout(0.12)
+        first = json.loads(regular.recv(4096))
+        assert first["online"] and not first["valid"], first
+        os.write(peer.master, pose(2101))
+        fresh = state_until(regular, lambda s: s["valid"], timeout=0.12)
+        assert fresh["seq"] == 2101, fresh
+    print("IMU regular and fast subscribers resumed from idle using fresh frames", flush=True)
+
 
 def event_until(stream, predicate):
     deadline = time.monotonic() + 8
@@ -260,6 +288,25 @@ def check_http():
     for path in ("/", "/static/view.css", "/static/view.js", "/static/scene.js"):
         with local_http.open(BASE + path, timeout=3) as reply:
             assert reply.status == 200 and reply.read(1)
+    with local_http.open(BASE + "/api/thermal", timeout=3) as reply:
+        thermal = json.load(reply)
+        assert set(thermal) == {"temperature_mc", "frequency_khz", "state", "max_khz", "hardware_max_khz",
+                                "cooling_state", "cooling_max_state"}
+        assert thermal["state"] in (None, "NORMAL", "WARM", "HOT", "PROTECT")
+    js = BASE + "/static/view.js"
+    with local_http.open(Request(js, headers={"Accept-Encoding": "gzip;q=0"}), timeout=3) as reply:
+        assert not reply.headers.get("Content-Encoding")
+        original = reply.read()
+    with local_http.open(Request(js, headers={"Accept-Encoding": "gzip, deflate"}), timeout=3) as reply:
+        assert reply.headers["Content-Encoding"] == "gzip" and reply.headers["Vary"] == "Accept-Encoding"
+        assert gzip.decompress(reply.read()) == original
+        tag = reply.headers["ETag"]
+    try:
+        local_http.open(Request(js, headers={"Accept-Encoding": "gzip", "If-None-Match": tag}), timeout=3).close()
+    except HTTPError as error:
+        assert error.code == 304 and not error.read()
+    else:
+        raise AssertionError("matching ETag did not return 304")
     for origin, body, expected in (("http://other.invalid", b'{"fps":19}', 403), (BASE, b"{", 400)):
         req = Request(BASE + "/api/cam/set", body, {"Origin": origin, "Content-Type": "application/json"})
         try:
@@ -268,6 +315,230 @@ def check_http():
             assert err.code == expected and not json.load(err)["ok"]
         else:
             raise AssertionError(f"expected HTTP {expected}")
+
+
+def presence(page, seq, visible=True, camera=True, expected=200, origin=BASE):
+    body = {"id": page, "seq": seq, "visible": visible, "camera": camera}
+    req = Request(BASE + "/api/view/presence", json.dumps(body).encode(),
+                  {"Origin": origin, "Content-Type": "application/json"})
+    try:
+        response = local_http.open(req, timeout=3)
+    except HTTPError as error:
+        response = error
+    with response:
+        assert response.status == expected, response.status
+        return json.load(response)
+
+
+def check_slow_page(peer):
+    page = "4" * 32
+    presence(page, 1)
+    with socket.socket() as client:
+        client.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
+        client.settimeout(4)
+        client.connect(("127.0.0.1", 8080))
+        client.sendall(f"GET /api/events?module=imu&page={page} HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n".encode())
+        with http.client.HTTPResponse(client) as events:
+            events.begin()
+            assert events.status == 200
+            event_until(events, lambda s: s.get("online"))
+            os.write(peer.master, pose(800))
+            time.sleep(1.2)
+            presence(page, 2)
+            os.write(peer.master, pose(801))
+            event_until(events, lambda s: s.get("seq") == 801 and s["valid"])
+    presence(page, 3, visible=False)
+    print("Slow View reader resumed with a fresh IMU pose on the same SSE connection", flush=True)
+
+
+def check_presence():
+    first, second = "1" * 32, "2" * 32
+    runtime = Path("/run/microduck/tof")
+    assert (Path("/run/microduck/cam") / "warm.sock").is_socket()
+    assert tof_control(runtime, "set idle_sleep_ms=150")["ok"]
+
+    def asleep(state):
+        return state["state"] == "power_saved"
+
+    tof_state(runtime, asleep)
+    presence(first, 1, origin="http://other.invalid", expected=403)
+    presence("short", 1, expected=400)
+    with local_http.open(BASE + "/api/thermal", timeout=3) as reply:
+        assert reply.status == 200
+    assert asleep(tof_control(runtime, "status")["status"])
+    assert "temperature_mc" in presence(first, 1)
+    tof_state(runtime, lambda s: s["valid"])
+    presence(second, 1, camera=False)
+    with local_http.open(BASE + "/api/events?module=tof&page=" + first, timeout=4) as stream:
+        event_until(stream, lambda p: p.get("valid"))
+        presence(first, 3, visible=False)
+        presence(first, 2, expected=409)
+        try:
+            while stream.readline():
+                pass
+        except ConnectionError:
+            pass
+    time.sleep(0.35)
+    assert tof_control(runtime, "status")["status"]["valid"]
+    presence(second, 2, camera=False)
+    # Leave the SSE open as if the laptop lost its network. The lease owns it.
+    with local_http.open(BASE + "/api/events?module=tof&page=" + second, timeout=5) as stream:
+        event_until(stream, lambda p: p.get("valid"))
+        tof_state(runtime, asleep)
+    with seqpacket("tof", "state-fast") as direct:
+        assert len(direct.recv(4096)) == 609
+        presence(first, 4)
+        presence(first, 5, visible=False)
+        time.sleep(0.35)
+        assert tof_control(runtime, "status")["status"]["valid"]
+    tof_state(runtime, asleep)
+    print("View shared warm-up, hidden, stale update, lease timeout and direct subscriber passed", flush=True)
+
+
+def check_webrtc_release():
+    def post(action, payload, expected=200):
+        req = Request(BASE + "/api/cam/webrtc/" + action, json.dumps(payload).encode(),
+                      {"Origin": BASE, "Content-Type": "application/json"})
+        try:
+            response = local_http.open(req, timeout=2)
+        except HTTPError as error:
+            response = error
+        with response:
+            assert response.status == expected, (action, response.status, response.read())
+            return json.load(response)
+
+    fingerprint = ":".join(["AB"] * 32)
+    offer = {"codec": "h264", "sdp": "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\n"
+             "a=mid:0\r\na=rtpmap:96 H264/90000\r\na=fmtp:96 packetization-mode=1\r\n"
+             f"a=fingerprint:sha-256 {fingerprint}\r\n"}
+    sessions = [post("offer", offer)["session"] for _ in range(6)]
+    assert len(set(sessions)) == 6 and all(len(session) == 32 for session in sessions)
+    assert post("offer", offer, 503)["error"] == "viewers"
+    assert post("close", {"session": "invalid"}, 400)["error"] == "arguments"
+    assert post("close", {"session": sessions[0]})["ok"]
+    assert post("close", {"session": sessions[0]})["ok"]
+    sessions[0] = post("offer", offer)["session"]
+    assert post("offer", offer, 503)["error"] == "viewers"
+    for session in sessions:
+        assert post("close", {"session": session})["ok"]
+    page = "3" * 32
+    presence(page, 1)
+    for _ in range(6):
+        assert post("offer?page=" + page, offer)["ok"]
+    presence(page, 2, camera=False)
+    assert post("offer?page=" + page, offer, 409)["error"] == "inactive"
+    session = post("offer", offer)["session"]
+    assert post("close", {"session": session})["ok"]
+    presence(page, 3, visible=False)
+
+
+
+def tof_control(runtime, command):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
+        client.settimeout(2)
+        client.bind("")
+        client.connect(str(runtime / "control.sock"))
+        client.send(command.encode())
+        return json.loads(client.recv(3200))
+
+
+def tof_state(runtime, predicate):
+    deadline = time.monotonic() + 4
+    while time.monotonic() < deadline:
+        state = tof_control(runtime, "status")["status"]
+        if predicate(state):
+            return state
+        time.sleep(0.015)
+    raise AssertionError(f"unexpected ToF state: {state}")
+
+
+def check_tof(config, cli=Path("/usr/bin/tofctl"), runtime=Path("/run/microduck/tof")):
+    def ctl(*args, error=None):
+        p = subprocess.run([sys.executable, cli, *args], env={**os.environ, "RUNTIME_DIRECTORY": str(runtime)},
+                           text=True, capture_output=True, timeout=4)
+        if error:
+            assert p.returncode and error in p.stderr, (p.stdout, p.stderr)
+        else:
+            assert p.returncode == 0, p.stderr
+        return p.stdout
+
+    def stream(channel):
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        client.settimeout(5)
+        client.connect(str(runtime / channel))
+        return client
+
+    def wait_valid(zones):
+        return tof_state(runtime, lambda s: s["valid"] and s["resolution"] == zones)
+
+    wait_valid(64)
+    assert json.loads(ctl("status", "--json"))["freq_hz"] == 15
+    ctl("set", "resolution=64", "freq_hz=16", error="arguments")
+    ctl("set", "resolution=16", "freq_hz=60", "rotate_deg=90")
+    wait_valid(16)
+    ctl("save")
+    assert "rotate_deg=90" in config.read_text().splitlines()
+    with stream("state.sock") as state, stream("state-fast.sock") as fast:
+        snapshot = state_until(state, lambda s: s["valid"])
+        assert snapshot["grid"] == 4 and len(snapshot["distance_mm"]) == 16
+        packet = fast.recv(4096)
+        assert len(packet) == 609 and packet[:7] == b"MTOF\x01\x00\x10"
+        assert struct.unpack_from("<I", packet, 605)[0] == binascii.crc32(packet[:605])
+        poller = select.poll()
+        poller.register(state, select.POLLHUP)
+        assert poller.poll(4000), "slow ToF subscriber stayed connected"
+    ctl("sleep")
+    tof_state(runtime, lambda s: s["state"] == "power_saved")
+    ctl("wake")
+    wait_valid(16)
+    ctl("sleep")
+    tof_state(runtime, lambda s: s["state"] == "power_saved")
+    with stream("state.sock") as state:
+        state_until(state, lambda s: s["valid"])
+    assert tof_control(runtime, "sleep")["status"]["state"] == "initializing"
+    with stream("state-fast.sock") as fast:
+        fast.settimeout(1)
+        assert len(fast.recv(4096)) == 609, "subscription during sleep did not wake the ToF sensor"
+    assert tof_control(runtime, "mock-unplug")["ok"]
+    disconnected = tof_state(runtime, lambda s: s["state"] == "sleeping")
+    assert not disconnected["valid"] and "distance_mm" not in disconnected and disconnected["disconnects"] == 1
+    assert tof_control(runtime, "mock-plug")["ok"]
+    tof_state(runtime, lambda s: s["state"] == "initializing")
+    assert tof_control(runtime, "set freq_hz=15")["error"] == "busy"
+    assert wait_valid(16)["reconnects"] == 2
+    ctl("set", "idle_sleep_ms=150")
+    tof_state(runtime, lambda s: s["state"] == "power_saved")
+    with stream("state-fast.sock") as fast:
+        assert len(fast.recv(4096)) == 609
+        assert tof_control(runtime, "set resolution=64 freq_hz=15 idle_sleep_ms=0")["ok"]
+        wait_valid(64)
+    ctl("save")
+    print("ToF CLI, atomic save, binary/JSON IPC, slow client, power and hotplug passed", flush=True)
+
+
+def check_tof_http():
+    with local_http.open(BASE + "/api/events?module=tof", timeout=5) as events:
+        event_until(events, lambda s: s.get("valid"))
+        headers = {"Origin": BASE, "Content-Type": "application/json"}
+        for body in (b'{"resolution":64,"freq_hz":16}', b'{"hflip":0}', b'{"unknown":1}'):
+            deny_tof_request(body, headers)
+        request = Request(BASE + "/api/tof/scan", b"{}", headers)
+        with local_http.open(request, timeout=4) as reply:
+            assert json.load(reply)["ok"]
+        request = Request(BASE + "/api/tof/set", b'{"hflip":true,"freq_hz":12}', headers)
+        with local_http.open(request, timeout=4) as reply:
+            assert json.load(reply)["ok"]
+        event_until(events, lambda s: s.get("valid") and s["hflip"] and s["freq_hz"] == 12)
+
+
+def deny_tof_request(body, headers):
+    request = Request(BASE + "/api/tof/set", body, headers)
+    try:
+        local_http.open(request, timeout=4).close()
+    except HTTPError as error:
+        assert error.code == 400 and not json.load(error)["ok"]
+        return
+    raise AssertionError("invalid ToF request was accepted")
 
 
 def main():
@@ -281,8 +552,13 @@ def main():
             cam = start(stack, "camd")
             imu = start(stack, "at32-imud", device)
             view = start(stack, "microduck-view")
+            tof_config = tmp / "tof.conf"
+            tof = start(stack, "tofd", "--mock", "--config", tof_config)
             wait_for_open("cam")
             wait_for_open("imu")
+            wait_for_open("tof")
+            check_tof(tof_config)
+            check_tof_http()
             check_camera(tmp)
             check_imu(peer)
             check_http()
@@ -300,12 +576,15 @@ def main():
                 os.write(peer.master, pose(500))
                 state_until(state, lambda s: s["valid"] and s["seq"] == 500)
             with local_http.open(BASE + "/api/events?module=cam", timeout=8) as cam_events, \
-                 local_http.open(BASE + "/api/events?module=imu", timeout=8) as imu_events:
+                 local_http.open(BASE + "/api/events?module=imu", timeout=8) as imu_events, \
+                 local_http.open(BASE + "/api/events?module=tof", timeout=8) as tof_events:
                 assert event_until(cam_events, lambda s: True)["online"]
                 assert event_until(imu_events, lambda s: True)["online"]
                 stop(cam)
+                event_until(tof_events, lambda s: s.get("valid"))
                 stop(imu)
-                for stream in (cam_events, imu_events):
+                stop(tof)
+                for stream in (cam_events, imu_events, tof_events):
                     event_until(stream, lambda s: not s["online"] and s.get("state") == "unavailable")
                 cam = start(stack, "camd")
                 imu = start(stack, "at32-imud", device)
@@ -313,12 +592,34 @@ def main():
                 event_until(imu_events, lambda s: s["online"])
                 os.write(peer.master, pose(501))
                 event_until(imu_events, lambda s: s.get("valid") and s["seq"] == 501)
-                assert all(proc.poll() is None for proc in (view, cam, imu))
+                tof = start(stack, "tofd", "--mock", "--config", tof_config)
+                event_until(tof_events, lambda s: s.get("valid") and s["resolution"] == 64)
+                assert all(proc.poll() is None for proc in (view, cam, imu, tof))
             print("PTY reconnect, HTTP 200/403/400 and same-connection SSE restart recovery passed", flush=True)
+            check_webrtc_release()
+            check_slow_page(peer)
+            check_presence()
         finally:
             if peer:
                 peer.close()
 
 
 if __name__ == "__main__":
-    main()
+    if len(sys.argv) == 3:
+        with tempfile.TemporaryDirectory() as directory:
+            runtime = Path(directory)
+            config = runtime / "tof.conf"
+            with subprocess.Popen(
+                [sys.argv[1], "--mock", "--config", config],
+                env={**os.environ, "RUNTIME_DIRECTORY": str(runtime)},
+            ) as process:
+                try:
+                    for _ in range(200):
+                        if (runtime / "control.sock").is_socket():
+                            break
+                        time.sleep(0.01)
+                    check_tof(config, Path(sys.argv[2]), runtime)
+                finally:
+                    process.terminate()
+    else:
+        main()

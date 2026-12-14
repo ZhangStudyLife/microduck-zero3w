@@ -132,7 +132,7 @@ struct CamWebRtc::Peer {
     uint16_t seq = 0;
     uint64_t base_pts = 0;
     bool hevc = false, started = false, dtls_done = false;
-    std::string pwd, expected_fp;
+    std::string pwd, expected_fp, session, page;
     Clock::time_point last_seen = Clock::now();
     explicit Peer(CamWebRtc& owner) : rtc(owner) {}
     ~Peer() {
@@ -182,7 +182,9 @@ struct CamWebRtc::Peer {
                     !SSL_get_selected_srtp_profile(ssl) ||
                     !SSL_export_keying_material(ssl, km, 60, "EXTRACTOR-dtls_srtp", 19, nullptr, 0, 0) ||
                     !make_srtp(out, true, km) || !make_srtp(in, false, km)) return false;
-                dtls_done = true; rtc.stream_.request_keyframe();
+                dtls_done = true;
+                rtc.stream_.on_webrtc_change();
+                rtc.stream_.request_keyframe();
             }
             return !(SSL_get_shutdown(ssl) & SSL_RECEIVED_SHUTDOWN);
         }
@@ -251,12 +253,26 @@ CamWebRtc::~CamWebRtc() {
     stream_.set_webrtc(nullptr); peers_.clear(); event_free(timer_); SSL_CTX_free(ctx_); srtp_shutdown();
 }
 size_t CamWebRtc::size() const { return peers_.size(); }
+bool CamWebRtc::has_connected_peer() const {
+    return std::any_of(peers_.begin(), peers_.end(), [](const Peer& peer) { return peer.dtls_done; });
+}
 void CamWebRtc::drop(Peer& peer) {
     peers_.remove_if([&](const Peer& p) { return &p == &peer; });
     if (peers_.empty()) event_del(timer_);
     stream_.on_webrtc_change();
 }
-std::string CamWebRtc::offer(std::string_view sdp, std::string_view ip, std::string_view codec, int& code) {
+void CamWebRtc::close_session(std::string_view session) {
+    auto peer = std::find_if(peers_.begin(), peers_.end(), [&](const Peer& p) { return p.session == session; });
+    if (peer != peers_.end()) drop(*peer);
+}
+void CamWebRtc::release(std::string_view page) {
+    for (auto it = peers_.begin(); it != peers_.end();) {
+        auto& peer = *it++;
+        if (peer.page == page) drop(peer);
+    }
+}
+std::string CamWebRtc::offer(std::string_view sdp, std::string_view ip, std::string_view codec, int& code,
+                             std::string_view page) {
     code = 422;
     if (codec != "h264" && codec != "h265") return R"({"ok":false,"error":"webrtc_codec"})";
     if (stream_.total_viewers() >= 6) { code = 503; return R"({"ok":false,"error":"viewers"})"; }
@@ -274,10 +290,12 @@ std::string CamWebRtc::offer(std::string_view sdp, std::string_view ip, std::str
         bind(p.fd, reinterpret_cast<sockaddr*>(&local), len) < 0 ||
         getsockname(p.fd, reinterpret_cast<sockaddr*>(&local), &len) < 0) return failed();
     setsockopt(p.fd, SOL_SOCKET, SO_SNDBUF, &sndbuf, sizeof(sndbuf));
-    uint8_t random[22];
+    uint8_t random[38];
     if (RAND_bytes(random, sizeof(random)) != 1) return failed();
     auto ufrag = hex(random, 4, false); p.pwd = hex(random+4, 12, false);
     memcpy(&p.ssrc, random+16, 4); memcpy(&p.seq, random+20, 2);
+    p.session = hex(random+22, 16, false);
+    p.page = page;
     p.pt = fmt.pt; p.hevc = hevc; p.expected_fp = fmt.fingerprint;
     p.ssl = SSL_new(ctx_);
     auto* rbio = BIO_new(BIO_s_mem()); auto* wbio = BIO_new(BIO_s_mem());
@@ -290,7 +308,6 @@ std::string CamWebRtc::offer(std::string_view sdp, std::string_view ip, std::str
         if (!peer.receive()) peer.rtc.drop(peer);
     }, &p);
     if (!p.read || event_add(p.read, nullptr) || (size() == 1 && event_add(timer_, &second))) return failed();
-    stream_.on_webrtc_change();
     unsigned port = ntohs(local.sin_port);
     std::ostringstream answer;
     answer << "v=0\r\no=- " << p.ssrc << " 1 IN IP4 " << ip << "\r\ns=-\r\nt=0 0\r\na=ice-lite\r\na=group:BUNDLE "
@@ -304,6 +321,7 @@ std::string CamWebRtc::offer(std::string_view sdp, std::string_view ip, std::str
     auto* json = json_object_new_object();
     json_object_object_add(json, "ok", json_object_new_boolean(true));
     json_object_object_add(json, "sdp", json_object_new_string(answer.str().c_str()));
+    json_object_object_add(json, "session", json_object_new_string(p.session.c_str()));
     std::string result = json_object_to_json_string_ext(json, JSON_C_TO_STRING_PLAIN);
     json_object_put(json); code = 200; return result;
 }

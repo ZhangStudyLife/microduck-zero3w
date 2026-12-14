@@ -6,6 +6,7 @@
 | --- | --- |
 | `daemons/cam/` | IMX219 图像采集、MPP 硬件编码和视频流 |
 | `daemons/imu/` | AT32 串口 IMU 遥测与配置 |
+| `daemons/tof/` | VL53L8CX SPI 测距、热插拔与配置 |
 | `daemons/gamepad/` | 蓝牙手柄输入、状态发布与振动控制 |
 | `daemons/voice/` | 本地语音唤醒、云端和离线语音识别 |
 | `daemons/view/` | 8080 端口的网页调试台，汇总服务状态并转发控制请求 |
@@ -16,6 +17,7 @@
 | `libs/ipc/` | Unix socket、服务消息与共享路径 |
 | `libs/s288/` | S288 舵机协议与总线访问 |
 | `libs/at32_imu/` | AT32 IMU 协议、串口访问与配置工具 |
+| `libs/vl53l8cx/` | VL53L8CX SPI 驱动、轮询调度和帧协议 |
 | `libs/audio/` | 麦克风采集和扬声器播放 |
 | `libs/speech/` | 豆包云端 ASR 与本地 ASR |
 

@@ -3,10 +3,13 @@
 
 import argparse
 import array
+import binascii
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from decimal import Decimal
 import getpass
+import hashlib
 import json
 import math
 import os
@@ -18,29 +21,37 @@ import statistics
 import struct
 import subprocess
 import sys
+from threading import Event
 import time
 
 CAM_STATE_SOCK = "/run/microduck/cam/state.sock"
 CAM_STREAM_SOCK = "/run/microduck/cam/stream.sock"
 IMU_STATE_SOCK = "/run/microduck/imu/state.sock"
 IMU_FAST_SOCK = "/run/microduck/imu/state-1khz.sock"
+TOF_STATE_SOCK = "/run/microduck/tof/state.sock"
+TOF_FAST_SOCK = "/run/microduck/tof/state-fast.sock"
+TOF_FRAME = struct.Struct("<IHBBQIIhhB")
+TOF_PACKET_SIZE = TOF_FRAME.size + 64 * (2 + 1 + 2 + 4) + 4
 VOICE_CONFIG = Path("/etc/microduck/voice.conf")
 FRIDAYD = "/usr/libexec/microduck/fridayd"
-SERVICES = tuple(f"microduck-{name}" for name in ("cam", "imu", "gamepad", "voice", "view", "control"))
+SERVICES = tuple(f"microduck-{name}" for name in ("cam", "imu", "gamepad", "voice", "view", "control", "tof"))
 CAM_INIT = struct.Struct("<4I")
 CAM_FRAME = struct.Struct("<QQIIIIHHI")
 CAM_PROTOCOL = (0x4D43414D, 2, 8, 524288)
 CAM_FLAGS = {"keyframe": 1, "mjpeg": 2, "h265": 4}
 IMU_MAX_PACKET = 8 + 265
 VOICE_TIMEOUT = 600
-OPTIONAL = ("imu", "cam", "voice_bench")
+OPTIONAL = ("imu", "cam", "tof", "voice_bench")
+IDLE_MIN_SECONDS = 600
+IDLE_TAIL_SAMPLES = 120
+IDLE_TEMP_MAX_C = 60.0
 
 DEFAULT_THRESHOLDS = {
     "soc_temp_max_c": 78.0,
     "mem_available_min_mb": 180.0,
     "service_rss_max_mb": {
         "microduck-voice": 95.0, "microduck-view": 64.0, "microduck-cam": 96.0,
-        "microduck-imu": 32.0, "microduck-gamepad": 32.0,
+        "microduck-imu": 32.0, "microduck-gamepad": 32.0, "microduck-tof": 24.0,
     },
     "voice_cpu_mean_pct_max": 35.0,
     "imu_seq_gaps_max": 0,
@@ -50,6 +61,9 @@ DEFAULT_THRESHOLDS = {
     "cam_first_frame_ms_max": 3000.0,
     "cam_configured_fps_ratio_min": 0.85,
     "cam_seq_gaps_max": 0,
+    "tof_cpu_mean_pct_max": 3.0,
+    "tof_configured_fps_ratio_min": 0.90,
+    "tof_seq_gaps_max": 0,
     "voice_neg_false_alarms_max": 0,
     "voice_pos_recall_min": 0.90,
     "voice_rtf_max": 0.28,
@@ -108,6 +122,40 @@ def read_temperatures(root=Path("/sys/class/thermal")):
     if not readings:
         raise ValueError("no readable thermal zones")
     return readings
+
+
+def soc_temperature(temperatures):
+    return max((reading["temp_c"] for reading in temperatures.values() if "soc" in reading["type"].casefold()),
+               default=None)
+
+
+def read_cpu_policy(policy):
+    reading = {}
+    for attribute, key, convert in (("scaling_cur_freq", "current_khz", int),
+                                    ("scaling_governor", "governor", str)):
+        try:
+            reading[key] = convert((policy / attribute).read_text().strip())
+        except (OSError, ValueError):
+            reading[key] = None
+    return reading
+
+
+def time_in_state(policy):
+    try:
+        lines = (policy / "stats/time_in_state").read_text().splitlines()
+        return {int(freq): int(ticks) for freq, ticks in (line.split() for line in lines)}
+    except (OSError, ValueError):
+        return {}
+
+
+def residency_percent(before, after):
+    if before.keys() != after.keys():
+        return {}
+    elapsed = {freq: after[freq] - count for freq, count in before.items()}
+    total = sum(elapsed.values())
+    if not total or any(count < 0 for count in elapsed.values()):
+        return {}
+    return {str(freq): round(count * 100 / total, 3) for freq, count in elapsed.items()}
 
 
 def command(argv, timeout=5):
@@ -182,16 +230,19 @@ def collect_resources(seconds):
     available = []
     zones = {}
     soc = []
+    policies = {policy: [] for policy in sorted(Path("/sys/devices/system/cpu/cpufreq").glob("policy*"))}
+    initial_ticks = {policy: time_in_state(policy) for policy in policies}
     hz = os.sysconf("SC_CLK_TCK")
     start = time.monotonic()
     for tick in range(seconds + 1):
         time.sleep(max(0, start + tick - time.monotonic()))
         available.append(parse_meminfo(Path("/proc/meminfo").read_text())["mem_available_mb"])
         temperatures = read_temperatures()
-        soc_zones = [value for value in temperatures.values() if "soc" in value["type"].casefold()]
-        soc.append(max(value["temp_c"] for value in (soc_zones or temperatures.values())))
+        soc.append(soc_temperature(temperatures))
         for zone, value in temperatures.items():
             zones.setdefault(zone, {"type": value["type"], "samples_c": []})["samples_c"].append(value["temp_c"])
+        for policy, samples in policies.items():
+            samples.append(read_cpu_policy(policy))
         for name, samples in readings.items():
             service = services[name]
             if "error" in service:
@@ -217,12 +268,33 @@ def collect_resources(seconds):
                 "rss_peak_mb": max(sample[3]["rss_mb"] for sample in samples),
                 "hwm_peak_mb": max(sample[3]["hwm_mb"] for sample in samples),
             })
+    if None in soc:
+        errors.append("no readable SoC thermal zone for one or more samples")
+    measured = [temperature for temperature in soc if temperature is not None]
     return {
         "status": "FAIL" if errors else "PASS", "errors": errors, "duration_s": time.monotonic() - start,
         "samples": len(soc), "services": services, "thermal_zones": zones,
-        "soc_temp_mean_c": statistics.fmean(soc), "soc_temp_max_c": max(soc),
+        "soc_temp_mean_c": statistics.fmean(measured) if measured else None,
+        "soc_temp_max_c": max(measured, default=None), "soc_samples_c": soc,
+        "cpu_policies": {policy.name: samples for policy, samples in policies.items()},
+        "cpu_residency_pct": {p.name: residency_percent(initial_ticks[p], time_in_state(p)) for p in policies},
         "mem_available_min_mb": min(available),
     }
+
+
+def collect_active_limits(done):
+    temperatures, available = [], []
+    while True:
+        temperature = soc_temperature(read_temperatures())
+        if temperature is None:
+            raise ValueError("no readable SoC thermal zone")
+        temperatures.append(temperature)
+        available.append(parse_meminfo(Path("/proc/meminfo").read_text())["mem_available_mb"])
+        if done.is_set():
+            break
+        done.wait(1)
+    return {"status": "PASS", "samples": len(temperatures), "soc_temp_max_c": max(temperatures),
+            "mem_available_min_mb": min(available)}
 
 
 def parse_imu_frame(packet):
@@ -262,6 +334,20 @@ def stream_statistics(samples, seq_bits):
 
 def imu_statistics(packets):
     return stream_statistics([parse_imu_frame(packet) for packet in packets], 32)
+
+
+def imu_state_statistics(packets, connected_ns):
+    arrivals = []
+    for packet, arrived in packets:
+        state = json.loads(packet)
+        if state.get("online") is not True:
+            raise ValueError("IMU went offline during state sampling")
+        if state.get("valid") is True:
+            arrivals.append((len(arrivals), arrived))
+    metrics = stream_statistics(arrivals, 32)
+    # The regular socket samples the latest pose. MCU sequence jumps are expected here.
+    del metrics["seq_gaps"]
+    return {**metrics, "first_valid_ms": (arrivals[0][1] - connected_ns) / 1e6}
 
 
 def read_state(path, timeout=2):
@@ -304,11 +390,73 @@ def collect_imu(seconds):
     rate = state["status"]["rate"]
     if state["online"] is not True or not finite_number(rate) or rate <= 0:
         raise ValueError("missing online IMU configuration rate")
+    # Let the last subscription leave and the daemon reach its idle polling period.
+    time.sleep(0.2)
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
         client.settimeout(2)
+        connected = time.monotonic_ns()
         client.connect(IMU_FAST_SOCK)
-        metrics = imu_statistics(receive_stream(client, IMU_MAX_PACKET, seconds))
-    return {"status": "PASS", "configured_rate_hz": rate, **metrics}
+        packets = receive_stream(client, IMU_MAX_PACKET, seconds)
+        first = next(packets, None)
+        if first is None:
+            raise ValueError("IMU fast subscriber received no frames")
+        first_frame_ms = (time.monotonic_ns() - connected) / 1e6
+        metrics = imu_statistics([first, *packets])
+    time.sleep(0.2)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+        client.settimeout(2)
+        connected = time.monotonic_ns()
+        client.connect(IMU_STATE_SOCK)
+        regular = imu_state_statistics(((packet, time.monotonic_ns())
+                                        for packet in receive_stream(client, 8192, seconds)), connected)
+    return {"status": "PASS", "configured_rate_hz": rate, "first_frame_ms": first_frame_ms,
+            "regular": regular, **metrics}
+
+
+def parse_tof_frame(packet):
+    if len(packet) != TOF_PACKET_SIZE:
+        raise ValueError("invalid ToF fast packet length")
+    if binascii.crc32(packet[:-4]) != struct.unpack_from("<I", packet, len(packet) - 4)[0]:
+        raise ValueError("invalid ToF fast packet checksum")
+    magic, version, zones, stream, stamp, seq, spi_us, _, _, valid = TOF_FRAME.unpack_from(packet)
+    if (magic, version) != (0x464F544D, 1) or zones not in (16, 64) or stream == 255 or valid > zones:
+        raise ValueError("invalid ToF fast packet fields")
+    return seq, stamp, spi_us, valid, zones
+
+
+def measure_tof(seconds):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as state_client:
+        state_client.settimeout(3)
+        state_client.connect(TOF_STATE_SOCK)
+        deadline = time.monotonic() + 5
+        while True:
+            state = json.loads(state_client.recv(3200))
+            if state.get("state") == "sleeping" and state.get("error") == "-":
+                return {"status": "SKIP", "reason": "ToF sensor detached"}
+            if state.get("valid") is True and state.get("online") is True:
+                break
+            if time.monotonic() >= deadline:
+                raise ValueError(f"ToF did not produce a valid frame: {state.get('state')} {state.get('error')}")
+        configured = state["freq_hz"]
+        if not finite_number(configured) or configured <= 0:
+            raise ValueError("missing online ToF configuration frequency")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+        client.settimeout(2)
+        client.connect(TOF_FAST_SOCK)
+        frames = [parse_tof_frame(packet) for packet in receive_stream(client, TOF_PACKET_SIZE, seconds)]
+        final = read_state(TOF_STATE_SOCK)
+    if (final.get("state") != "ranging" or
+            any(state.get(key) != final.get(key) for key in ("freq_hz", "resolution", "reconnects", "disconnects")) or
+            any(zones != state["resolution"] for _, _, _, _, zones in frames)):
+        raise ValueError("ToF state or configuration changed while sampling")
+    metrics = stream_statistics([(seq, stamp) for seq, stamp, _, _, _ in frames], 32)
+    spi = sorted(spi_us for _, _, spi_us, _, _ in frames)
+    return {
+        "status": "PASS", "configured_fps": configured, "resolution": state["resolution"],
+        "actual_fps": metrics["rate_hz"], **metrics,
+        "spi_read_mean_us": statistics.fmean(spi), "spi_read_p99_us": percentile(spi, 0.99),
+        "valid_zone_ratio": statistics.fmean(valid / zones for _, _, _, valid, zones in frames),
+    }
 
 
 def receive_cam_init(client):
@@ -493,13 +641,30 @@ def collect_voice(args):
     argv = [FRIDAYD, "bench", settings["engine"]]
     for option in ("agc", "gain", "thresh", "boost", "threads"):
         argv.extend((f"--{option}", str(settings[option])))
+    if args.voice_vad is not None:
+        argv.extend(("--config", str(VOICE_CONFIG), "--vad", str(args.voice_vad)))
     runs = []
+    corpus = []
+    elapsed = 0.0
+    cpu = 0.0
     for group, paths in zip(("pos", "neg"), groups, strict=True):
+        fingerprints = []
+        for path in paths:
+            with path.open("rb") as wav:
+                fingerprints.append(hashlib.file_digest(wav, "sha256").hexdigest())
+        corpus.append(sorted(fingerprints))
+        began = time.monotonic()
+        before = os.times()
         result = command([*argv, *map(str, paths)], timeout=VOICE_TIMEOUT)
+        after = os.times()
+        elapsed += time.monotonic() - began
+        cpu += (after.children_user - before.children_user) + (after.children_system - before.children_system)
         if result.returncode:
             raise ValueError(f"fridayd bench {group} exited {result.returncode}: {result.stderr.strip()}")
         runs.append(parse_voice_bench(result.stdout))
-    return {"status": "PASS", "settings": settings, **voice_statistics(*runs)}
+    return {"status": "PASS", "settings": settings, "vad_enabled": args.voice_vad,
+            "corpus_sha256": corpus, "cpu_mean_pct": 100 * cpu / elapsed if elapsed > 0 else None,
+            **voice_statistics(*runs)}
 
 
 def run_probe(probe, *args):
@@ -510,13 +675,33 @@ def run_probe(probe, *args):
 
 
 def collect_board(args):
+    meta = run_probe(collect_meta)
+    if args.resources_only:
+        resources = run_probe(collect_resources, args.resource_seconds)
+        return {"meta": meta, "resources": {**resources, "workload": "idle"}}
+    selftest = run_probe(collect_selftest)
+    # Keep the fast ToF stream open across the resource window to measure CPU under load.
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        tof = workers.submit(run_probe, measure_tof, args.resource_seconds)
+        resources = run_probe(collect_resources, args.resource_seconds)
+        done = Event()
+        active_limits = workers.submit(run_probe, collect_active_limits, done)
+        try:
+            tof_result = tof.result()
+            imu = run_probe(collect_imu, args.imu_seconds)
+            cam = run_probe(collect_cam, args.cam_seconds)
+            voice = run_probe(collect_voice, args)
+        finally:
+            done.set()
     return {
-        "meta": run_probe(collect_meta),
-        "selftest": run_probe(collect_selftest),
-        "resources": run_probe(collect_resources, args.resource_seconds),
-        "imu": run_probe(collect_imu, args.imu_seconds),
-        "cam": run_probe(collect_cam, args.cam_seconds),
-        "voice_bench": run_probe(collect_voice, args),
+        "meta": meta,
+        "selftest": selftest,
+        "resources": {**resources, "workload": "tof"},
+        "active_limits": active_limits.result(),
+        "tof": tof_result,
+        "imu": imu,
+        "cam": cam,
+        "voice_bench": voice,
     }
 
 
@@ -546,10 +731,10 @@ def threshold_config(overrides=None):
 def compare_baseline(report, baseline):
     comparisons = []
 
-    def add(metric, previous, current, regressed, rule):
-        if not (finite_number(previous) and finite_number(current)):
+    def add(metric, previous, current, regressed, rule, reason=None):
+        if reason or not (finite_number(previous) and finite_number(current)):
             comparisons.append({"metric": metric, "baseline": previous, "current": current,
-                                "delta": None, "status": "SKIP"})
+                                "delta": None, "status": "SKIP", "reason": reason or "measurement unavailable"})
             return
         failed = regressed(Decimal(str(previous)), Decimal(str(current)))
         comparisons.append({
@@ -559,27 +744,63 @@ def compare_baseline(report, baseline):
 
     def metric_value(record, section, key):
         group = record.get(section, {})
-        return group.get(key) if group.get("status") == "PASS" else None
+        if group.get("status") != "PASS":
+            return None
+        if section == "imu" and key.startswith("regular."):
+            return group.get("regular", {}).get(key.removeprefix("regular."))
+        return group.get(key)
 
     def service_rss(record, name):
         service = record.get("resources", {}).get("services", {}).get(name, {})
         return service.get("rss_peak_mb") if service.get("state") == "active" else None
 
+    def workload(record):
+        return record.get("resources", {}).get("workload", "tof")
+
+    old_temperature = baseline.get("idle_temperature", {}).get("steady_c")
+    new_temperature = report.get("idle_temperature", {}).get("steady_c")
+    add("idle_temperature.steady_c", old_temperature, new_temperature, lambda _old, new: new >= IDLE_TEMP_MAX_C,
+        "steady SoC temperature must be below 60 C")
     for service in SERVICES:
         add(f"resources.{service}.rss_peak_mb", service_rss(baseline, service), service_rss(report, service),
             lambda old, new: new > old * Decimal("1.20") and new - old > 5,
-            "RSS increased by more than 20% and 5 MB")
+            "RSS increased by more than 20% and 5 MB",
+            "resource workloads differ" if workload(report) != workload(baseline) else None)
+    settings = {"imu": ("configured_rate_hz",), "cam": ("configured_fps", "configured_width", "configured_height", "codec"),
+                "tof": ("configured_fps", "resolution"), "voice_bench": ("settings", "corpus_sha256")}
     for section, key, regressed, rule in (
-        ("voice_bench", "rtf", lambda old, new: new > old * Decimal("1.15"), "RTF increased by more than 15%"),
-        ("voice_bench", "pos_recall", lambda old, new: new < old - Decimal("0.05"), "recall dropped by more than 0.05"),
+        ("voice_bench", "rtf", lambda old, new: new * Decimal("0.90") > old, "voice throughput below 90% of baseline"),
+        ("voice_bench", "pos_recall", lambda old, new: new < old, "recall dropped below baseline"),
         ("voice_bench", "neg_false_alarms", lambda old, new: old == 0 < new, "false alarms increased from zero"),
-        ("imu", "dt_p99_ms", lambda old, new: new > old * Decimal("1.50") and new - old > 1,
-         "IMU p99 increased by more than 50% and 1 ms"),
+        ("imu", "dt_p99_ms", lambda old, new: new > old, "IMU fast p99 increased"),
+        ("imu", "rate_hz", lambda old, new: new < old * Decimal("0.90"), "IMU throughput below 90% of baseline"),
+        ("imu", "regular.dt_p99_ms", lambda old, new: new > old, "IMU regular p99 increased"),
+        ("imu", "regular.rate_hz", lambda old, new: new < old * Decimal("0.90"),
+         "IMU regular throughput below 90% of baseline"),
         ("cam", "actual_fps", lambda old, new: new < old * Decimal("0.90"), "camera FPS dropped by more than 10%"),
+        ("tof", "actual_fps", lambda old, new: new < old * Decimal("0.90"), "ToF FPS dropped by more than 10%"),
     ):
+        previous, current = baseline.get(section, {}), report.get(section, {})
+        different = [field for field in settings[section] if field in previous and field in current
+                     and previous[field] != current[field]]
         add(f"{section}.{key}", metric_value(baseline, section, key), metric_value(report, section, key),
-            regressed, rule)
+            regressed, rule, f"different {', '.join(different)}" if different else None)
     return comparisons
+
+
+def idle_temperature(resources):
+    target = {"target_c": IDLE_TEMP_MAX_C}
+    if resources.get("workload") != "idle":
+        return {**target, "status": "SKIP", "reason": "requires --resources-only"}
+    samples = resources.get("soc_samples_c", [])
+    if (resources.get("status") != "PASS" or len(samples) <= IDLE_MIN_SECONDS
+            or resources.get("duration_s", 0) < IDLE_MIN_SECONDS or not all(map(finite_number, samples))):
+        return {**target, "status": "SKIP", "reason": "requires a valid 600 s idle window"}
+    tail = samples[-IDLE_TAIL_SAMPLES:]
+    steady = statistics.fmean(tail)
+    half = IDLE_TAIL_SAMPLES // 2
+    return {**target, "status": "PASS" if steady < IDLE_TEMP_MAX_C else "FAIL", "steady_c": steady,
+            "tail_samples": len(tail), "tail_delta_c": statistics.fmean(tail[half:]) - statistics.fmean(tail[:half])}
 
 
 def evaluate_report(report, thresholds=None, baseline=None, *, required=()):
@@ -587,16 +808,21 @@ def evaluate_report(report, thresholds=None, baseline=None, *, required=()):
     result = dict(report)
     failures = []
 
-    def bound(metric, value, limit, *, minimum=False):
+    def bound(metric, value, limit, *, minimum=False, exclusive=False):
         if not finite_number(value):
             failures.append(f"{metric}: missing or invalid measurement")
         elif minimum and value < limit:
             failures.append(f"{metric}: {value:g} < {limit:g}")
         elif not minimum and value > limit:
             failures.append(f"{metric}: {value:g} > {limit:g}")
+        elif exclusive and value == limit:
+            failures.append(f"{metric}: {value:g} must be < {limit:g}")
 
-    for name in ("meta", "selftest", "resources", *OPTIONAL, "view_e2e"):
-        if name == "view_e2e" and name not in result:
+    resources = result.get("resources", {})
+    idle_only = resources.get("workload") == "idle"
+    probes = ("meta", "resources") if idle_only else ("meta", "selftest", "resources", *OPTIONAL)
+    for name in (*probes, "active_limits", "view_e2e"):
+        if name in ("view_e2e", "active_limits") and name not in result:
             continue
         group = result.get(name, {})
         status = group.get("status", "PASS" if name == "meta" and group else None)
@@ -614,10 +840,18 @@ def evaluate_report(report, thresholds=None, baseline=None, *, required=()):
 
     if result.get("selftest", {}).get("status") == "PASS":
         bound("selftest.exit_code", abs(result["selftest"].get("exit_code", 1)), 0)
-    if (resources := result.get("resources", {})).get("status") == "PASS":
-        bound("resources.soc_temp_max_c", resources.get("soc_temp_max_c"), limits["soc_temp_max_c"])
-        bound("resources.mem_available_min_mb", resources.get("mem_available_min_mb"),
+    for section in ("resources", "active_limits"):
+        if result.get(section, {}).get("status") != "PASS":
+            continue
+        window = result[section]
+        bound(f"{section}.soc_temp_max_c", window.get("soc_temp_max_c"), limits["soc_temp_max_c"], exclusive=True)
+        bound(f"{section}.mem_available_min_mb", window.get("mem_available_min_mb"),
               limits["mem_available_min_mb"], minimum=True)
+    result["idle_temperature"] = idle_temperature(resources)
+    if result["idle_temperature"]["status"] == "FAIL":
+        temperature = result["idle_temperature"]["steady_c"]
+        failures.append(f"idle_temperature.steady_c: {temperature:g} must be < {IDLE_TEMP_MAX_C:g}")
+    if resources.get("status") == "PASS":
         services = resources.get("services", {})
         for name in SERVICES:
             if name not in services:
@@ -630,6 +864,8 @@ def evaluate_report(report, thresholds=None, baseline=None, *, required=()):
                 bound(f"resources.{name}.rss_peak_mb", service.get("rss_peak_mb"), limits["service_rss_max_mb"][name])
             if name == "microduck-voice":
                 bound(f"resources.{name}.cpu_mean_pct", service.get("cpu_mean_pct"), limits["voice_cpu_mean_pct_max"])
+            if name == "microduck-tof":
+                bound(f"resources.{name}.cpu_mean_pct", service.get("cpu_mean_pct"), limits["tof_cpu_mean_pct_max"])
     if (imu := result.get("imu", {})).get("status") == "PASS":
         bound("imu.seq_gaps", imu.get("seq_gaps"), limits["imu_seq_gaps_max"])
         configured = imu.get("configured_rate_hz")
@@ -641,14 +877,32 @@ def evaluate_report(report, thresholds=None, baseline=None, *, required=()):
                   max(limits["imu_dt_p99_floor_ms"], limits["imu_dt_p99_rate_factor"] / configured))
         else:
             failures.append("imu.configured_rate_hz: missing or invalid measurement")
+        if (regular := imu.get("regular")) is not None:
+            tolerance = limits["imu_rate_relative_tolerance"] * 100
+            bound("imu.regular.rate_hz", regular.get("rate_hz"), 100 - tolerance, minimum=True)
+            bound("imu.regular.rate_hz", regular.get("rate_hz"), 100 + tolerance)
+            bound("imu.regular.dt_p99_ms", regular.get("dt_p99_ms"),
+                  max(limits["imu_dt_p99_floor_ms"], limits["imu_dt_p99_rate_factor"] / 100))
     if (cam := result.get("cam", {})).get("status") == "PASS":
         bound("cam.first_frame_ms", cam.get("first_frame_ms"), limits["cam_first_frame_ms_max"])
         configured = cam.get("configured_fps")
         if finite_number(configured) and configured > 0:
             bound("cam.actual_fps", cam.get("actual_fps"), configured * limits["cam_configured_fps_ratio_min"], minimum=True)
+            if finite_number(cam.get("actual_fps")):
+                result["cam"] = {**cam, "configured_fps_ratio": cam["actual_fps"] / configured}
         else:
             failures.append("cam.configured_fps: missing or invalid measurement")
         bound("cam.seq_gaps", cam.get("seq_gaps"), limits["cam_seq_gaps_max"])
+    if (tof := result.get("tof", {})).get("status") == "PASS":
+        configured = tof.get("configured_fps")
+        if finite_number(configured) and configured > 0:
+            bound("tof.actual_fps", tof.get("actual_fps"), configured * limits["tof_configured_fps_ratio_min"],
+                  minimum=True)
+            if finite_number(tof.get("actual_fps")):
+                result["tof"] = {**tof, "configured_fps_ratio": tof["actual_fps"] / configured}
+        else:
+            failures.append("tof.configured_fps: missing or invalid measurement")
+        bound("tof.seq_gaps", tof.get("seq_gaps"), limits["tof_seq_gaps_max"])
     if (voice := result.get("voice_bench", {})).get("status") == "PASS":
         bound("voice_bench.neg_false_alarms", voice.get("neg_false_alarms"), limits["voice_neg_false_alarms_max"])
         bound("voice_bench.pos_recall", voice.get("pos_recall"), limits["voice_pos_recall_min"], minimum=True)
@@ -659,7 +913,7 @@ def evaluate_report(report, thresholds=None, baseline=None, *, required=()):
         comparisons = compare_baseline(result, baseline)
         result["baseline_comparison"] = comparisons
         for row in comparisons:
-            if row["status"] == "FAIL":
+            if row["status"] == "FAIL" and row["metric"] != "idle_temperature.steady_c":
                 failures.append(f"baseline {row['metric']}: {row['rule']} ({row['baseline']:g} -> {row['current']:g})")
     return {**result, "thresholds": limits, "passed": not failures, "failures": failures}
 
@@ -676,15 +930,17 @@ def remote_collection(args, source):
             "Configure key-based SSH with ssh-copy-id or add your public key to ~/.ssh/authorized_keys."
         ) from error
     options = ["resource_seconds", "imu_seconds", "cam_seconds", "voice_wavs",
-               "voice_engine", "voice_thresh", "voice_boost", "voice_gain", "voice_agc"]
+               "voice_engine", "voice_thresh", "voice_boost", "voice_gain", "voice_agc", "voice_vad"]
     worker = ["python3", "-", "--on-board"]
+    if args.resources_only:
+        worker.append("--resources-only")
     for option in options:
         value = getattr(args, option)
         if value is not None:
             worker.extend((f"--{option.replace('_', '-')}", str(value)))
     result = subprocess.run(
         [*ssh, shlex.join(worker)], input=source.read_bytes(), capture_output=True,
-        timeout=args.resource_seconds + args.imu_seconds + args.cam_seconds + 2 * VOICE_TIMEOUT + 150,
+        timeout=args.resource_seconds + (30 if args.resources_only else 2 * args.imu_seconds + args.cam_seconds + 2 * VOICE_TIMEOUT + 150),
     )
     if result.returncode:
         raise ValueError(f"board collector exited {result.returncode}: {result.stderr.decode('utf-8', 'replace').strip()}")
@@ -721,11 +977,18 @@ def print_report(report, file):
         "selftest": (("exit_code", "exit"),),
         "resources": (("soc_temp_mean_c", "mean C"), ("soc_temp_max_c", "max C"),
                       ("mem_available_min_mb", "min available MB")),
-        "imu": (("frames", "frames"), ("rate_hz", "Hz"), ("dt_p99_ms", "p99 ms"), ("seq_gaps", "gaps")),
-        "cam": (("first_frame_ms", "first ms"), ("actual_fps", "fps"), ("seq_gaps", "gaps"),
+        "idle_temperature": (("steady_c", "steady C"), ("target_c", "target below C"), ("tail_delta_c", "tail change C")),
+        "active_limits": (("soc_temp_max_c", "max C"), ("mem_available_min_mb", "min available MB")),
+        "imu": (("frames", "frames"), ("rate_hz", "fast Hz"), ("dt_p99_ms", "fast p99 ms"),
+                ("seq_gaps", "gaps"), ("first_frame_ms", "first ms")),
+        "cam": (("first_frame_ms", "first ms"), ("actual_fps", "fps"), ("configured_fps_ratio", "FPS ratio"),
+                ("seq_gaps", "gaps"),
                 ("returned_idle", "returned idle"), ("viewers_after", "viewers after")),
+        "tof": (("actual_fps", "fps"), ("configured_fps_ratio", "FPS ratio"), ("dt_p99_ms", "p99 ms"), ("seq_gaps", "gaps"),
+                ("spi_read_mean_us", "SPI mean us"), ("spi_read_p99_us", "SPI p99 us"),
+                ("valid_zone_ratio", "valid zone ratio")),
         "voice_bench": (("pos_recall", "recall"), ("neg_false_alarms", "false alarms"), ("rtf", "RTF"),
-                        ("peak_mb", "peak MB")),
+                        ("peak_mb", "peak MB"), ("cpu_mean_pct", "CPU %")),
         "view_e2e": (("exit_code", "exit"), ("url", "URL")),
     }
     for group, metrics in details.items():
@@ -738,16 +1001,25 @@ def print_report(report, file):
         if group == "selftest" and "counts" in values:
             description += ", " + ", ".join(f"{key} {value}" for key, value in values["counts"].items())
         print(f"{group} | {values.get('status', 'FAIL')} | {description}", file=file)
+        if group == "imu" and (regular := values.get("regular")):
+            print(f"  normal | {display(regular['rate_hz'])} Hz | p99 {display(regular['dt_p99_ms'])} ms | "
+                  f"first valid {display(regular['first_valid_ms'])} ms", file=file)
         if group == "resources":
             for name, service in values.get("services", {}).items():
                 print(f"  {name} | {service['state']} | RSS peak {display(service.get('rss_peak_mb'))} MB, "
                       f"HWM {display(service.get('hwm_peak_mb'))} MB, CPU {display(service.get('cpu_mean_pct'))}%",
                       file=file)
+            for policy, samples in values.get("cpu_policies", {}).items():
+                latest = samples[-1]
+                print(f"  {policy} | {display(latest['current_khz'])} kHz | {display(latest['governor'])}", file=file)
+                residency = values.get("cpu_residency_pct", {}).get(policy, {})
+                if residency:
+                    print("  " + ", ".join(f"{freq} kHz {pct}%" for freq, pct in residency.items()), file=file)
     if "baseline_comparison" in report:
         print("\nMetric | Baseline | Current | Delta | Status", file=file)
         for row in report["baseline_comparison"]:
-            print(" | ".join(display(row[key]) for key in ("metric", "baseline", "current", "delta", "status")),
-                  file=file)
+            line = " | ".join(display(row[key]) for key in ("metric", "baseline", "current", "delta", "status"))
+            print(f"{line} ({row['reason']})" if "reason" in row else line, file=file)
     for failure in report["failures"]:
         print(f"[FAIL] {failure}", file=file)
     print(f"[{'PASS' if report['passed'] else 'FAIL'}] Board HIL benchmark", file=file)
@@ -758,6 +1030,7 @@ def argument_parser():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--remote", metavar="USER@HOST", help="collect on the board through noninteractive SSH")
     mode.add_argument("--on-board", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--resources-only", action="store_true", help="sample idle resources without active probes")
     parser.add_argument("--resource-seconds", type=int, default=10, help="resource sampling window (minimum 2 seconds)")
     parser.add_argument("--imu-seconds", type=float, default=5)
     parser.add_argument("--cam-seconds", type=float, default=5)
@@ -767,8 +1040,10 @@ def argument_parser():
     parser.add_argument("--voice-boost", type=float)
     parser.add_argument("--voice-gain", type=float)
     parser.add_argument("--voice-agc", type=int, choices=(0, 1))
+    parser.add_argument("--voice-vad", type=int, choices=(0, 1), help="override VAD for the WAV benchmark")
     parser.add_argument("--require-imu", action="store_true")
     parser.add_argument("--require-cam", action="store_true")
+    parser.add_argument("--require-tof", action="store_true")
     parser.add_argument("--require-voice-bench", action="store_true")
     parser.add_argument("--with-view-e2e", action="store_true", help="run the read-only web smoke test from this computer")
     parser.add_argument("--thresholds", help="JSON object or path to a JSON threshold override")
@@ -793,6 +1068,8 @@ def main(argv=None):
         parser.error("--imu-seconds and --cam-seconds must be finite and positive")
     if args.with_view_e2e and not args.remote:
         parser.error("--with-view-e2e requires --remote")
+    if args.resources_only and (args.with_view_e2e or any(getattr(args, f"require_{name}") for name in OPTIONAL)):
+        parser.error("--resources-only cannot be combined with active probe requirements or --with-view-e2e")
     if not args.remote and not sys.platform.startswith("linux"):
         parser.error("board collection requires Linux or --remote")
 

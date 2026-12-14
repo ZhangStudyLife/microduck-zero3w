@@ -6,3 +6,4 @@ rk3568-uart5-m1
 microduck-audio
 s288-spi1-tx
 zero3w-uart-115200
+tof-spi3-cs0

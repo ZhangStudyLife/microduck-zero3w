@@ -1,4 +1,5 @@
 #include <microduck/at32_imu.hpp>
+#include <microduck/tof.hpp>
 
 #include "controls.hpp"
 #include "json_strings.hpp"
@@ -165,6 +166,11 @@ void fuzz_config() {
     const std::array<std::string_view, 11> keys{
         "width", "height", "fps", "bitrate_kbps", "quality", "gop", "codec", "hflip", "vflip", "unknown", "",
     };
+    const std::array<std::pair<std::string_view, std::string_view>, 7> vad_fields{{
+        {"vad_enabled", "false"}, {"vad_preroll_ms", "500"}, {"vad_hangover_ms", "1900"},
+        {"vad_enter_frames", "4"}, {"vad_snr_enter", "4.125"}, {"vad_snr_exit", "2.487"},
+        {"vad_min_rms", "0.0051"},
+    }};
     for (int round = 0; round < rounds; ++round) {
         const auto raw = random_text(rng, 192);
         const auto number = round % 3 == 0 ? raw : round % 5 == 0 ? std::string(256, '9')
@@ -207,8 +213,26 @@ void fuzz_config() {
         apply_kv(values, config, kws, fe, error);
         if (!error.empty()) assert(config_json(config) == original);
         else {
-            assert(config.kws.threads >= 1 && config.kws.threads <= 4);
+            assert(config.kws.threads == 1 && config.asr_threads == 1);
             assert(config.fe.gain >= 1.0f && config.fe.gain <= 64.0f);
+        }
+        const auto& [vad_key, vad_valid] = vad_fields[rng() % vad_fields.size()];
+        const auto vad_value = round % 3 == 0 ? string(vad_valid) : number;
+        const auto vad_json = "{" + quote(string(vad_key)) + ":" + quote(vad_value) + "}";
+        const auto before = config_json(config);
+        error.clear();
+        apply_kv(parse_flat_json(vad_json), config, kws, fe, error);
+        if (!error.empty()) {
+            assert(config_json(config) == before);
+        } else {
+            assert(config.vad.preroll_ms >= 200 && config.vad.preroll_ms <= 1000);
+            assert(config.vad.hangover_ms >= 300 && config.vad.hangover_ms <= 5000);
+            assert(config.vad.enter_frames >= 1 && config.vad.enter_frames <= 10);
+            assert(config.vad.snr_exit <= config.vad.snr_enter);
+            assert(config.vad.min_rms >= 0.0001f && config.vad.min_rms <= 1.f);
+            Options reloaded;
+            apply_kv(parse_flat_json(config_json(config)), reloaded, kws, fe, error);
+            assert(error.empty() && reloaded.vad == config.vad);
         }
         std::string stripped;
         const auto transcript = round % 3 == 0 ? "Hey, Friday. " + raw
@@ -219,6 +243,36 @@ void fuzz_config() {
         } else {
             assert(round % 3 == 2 && transcript == stripped);
         }
+    }
+}
+
+void fuzz_tof() {
+    using namespace microduck::tof;
+    std::mt19937 rng(0x544f4601);
+    const std::array<std::string_view, 12> fields{
+        "resolution", "freq_hz", "spi_hz", "integration_ms", "sharpener_pct", "target_order",
+        "ranging_mode", "idle_sleep_ms", "hflip", "vflip", "rotate_deg", "device",
+    };
+    for (int round = 0; round < rounds; ++round) {
+        TofConfig config;
+        const auto field = fields[rng() % fields.size()];
+        const auto value = round % 2 ? random_text(rng, 128) : std::to_string(static_cast<int>(rng() % 1500) - 100);
+        const auto input = std::string(field) + "=" + value;
+        const auto original = TofSettings::serialize(config);
+        if (TofSettings::apply(config, input, true)) {
+            TofConfig restored;
+            const auto serialized = TofSettings::serialize(config);
+            assert(TofSettings::valid(config) && TofSettings::apply(restored, serialized, true));
+            assert(TofSettings::serialize(restored) == serialized);
+        } else {
+            assert(TofSettings::serialize(config) == original);
+        }
+        TofFrame frame{};
+        frame.resolution = round % 2 ? 16 : 64;
+        frame.seq = rng();
+        auto wire = TofBinaryPacket::encode(frame);
+        wire.bytes[rng() % wire.size] ^= 1u << (rng() % 8);
+        assert(!TofBinaryPacket::decode(wire.bytes.data(), wire.size, frame));
     }
 }
 
@@ -264,6 +318,7 @@ int main(int argc, char** argv) {
     else if (scenario == "speech-json") fuzz_speech_json();
     else if (scenario == "config-parsers") fuzz_config();
     else if (scenario == "audio-fe") fuzz_audio();
+    else if (scenario == "tof-config") fuzz_tof();
     else {
         std::fprintf(stderr, "Unknown fuzz scenario: %s\n", argc > 1 ? argv[1] : "(missing)");
         return 2;

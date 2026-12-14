@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""查看或配置 VL53L8CX ToF。"""
+import argparse
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+
+
+def socket_path(default):
+    runtime = os.environ.get("RUNTIME_DIRECTORY")
+    return str(Path(runtime) / Path(default).name) if runtime else default
+
+
+def control(command):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
+        client.settimeout(5)
+        client.bind("")
+        client.connect(socket_path("@TOF_CONTROL_SOCK@"))
+        client.send(command.encode())
+        reply = json.loads(client.recv(3200))
+    if not reply["ok"]:
+        raise ValueError(reply["error"])
+    return reply["status"]
+
+
+def summary(state):
+    return ("{state}  {grid}x{grid}  {actual_fps:.1f}/{freq_hz} fps  "
+            "最近 {min_mm} mm  中心 {center_mm} mm  有效 {valid_count}/{resolution}  "
+            "SPI {spi_read_us} us  重连 {reconnects}  错误 {spi_errors}").format_map(state)
+
+
+def watch(ascii_only):
+    shades = " .:-=+*#%@"
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as client:
+        client.connect(socket_path("@TOF_STATE_SOCK@"))
+        while True:
+            packet = client.recv(3200)
+            if not packet:
+                raise ConnectionError("状态连接已关闭")
+            state = json.loads(packet)
+            color = not ascii_only and sys.stdout.isatty()
+            if color:
+                print("\033[H\033[J", end="")
+            print(summary(state), flush=True)
+            grid = state["grid"]
+            zones = state.get("distance_mm", [])
+            for offset in range(0, len(zones), grid):
+                row = []
+                for mm in zones[offset:offset + grid]:
+                    if mm < 0:
+                        row.append(" -- ")
+                    elif color:
+                        shade = round(min(mm, 2500) * 4 / 2500)
+                        background = (160, 166, 136, 30, 25)[shade]
+                        row.append(f"\033[48;5;{background}m{mm:4d}\033[0m")
+                    else:
+                        row.append(shades[(2500 - min(mm, 2500)) * (len(shades) - 1) // 2500] * 2)
+                print(" ".join(row), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("status").add_argument("--json", action="store_true")
+    commands.add_parser("watch").add_argument("--ascii", action="store_true")
+    commands.add_parser("set").add_argument("settings", nargs="+", metavar="KEY=VALUE")
+    for command in ("save", "scan", "sleep", "wake", "reset"):
+        commands.add_parser(command)
+    args = parser.parse_args()
+    if args.command == "watch":
+        return watch(args.ascii)
+    if args.command == "set":
+        print(summary(control("set " + " ".join(args.settings))))
+    elif args.command == "status":
+        state = control("status")
+        print(json.dumps(state, ensure_ascii=False) if args.json else summary(state))
+    else:
+        control(args.command)
+        print("ok")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except KeyboardInterrupt:
+        pass
+    except (OSError, ValueError) as error:
+        sys.exit(f"tofctl: {error}")

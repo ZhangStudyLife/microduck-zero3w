@@ -1,0 +1,4 @@
+usr/libexec/microduck/tofd
+usr/bin/tofctl
+usr/share/bash-completion/completions/tofctl
+etc/microduck/tof.conf

@@ -46,16 +46,25 @@ def cam_packet(seq, stamp, flags):
     return struct.pack("<QQIIIIHHI", seq, stamp, slot, slot * 524288, 1024, flags, 1280, 720, 1)
 
 
+def tof_packet(seq, stamp, spi, valid):
+    header = hil.TOF_FRAME.pack(0x464F544D, 1, 64, seq % 255, stamp, seq, spi, 100, 800, valid)
+    data = header + bytes(hil.TOF_PACKET_SIZE - len(header) - 4)
+    return data + struct.pack("<I", binascii.crc32(data))
+
+
 def healthy_report():
     services = {name: {"state": "active", "rss_peak_mb": 10, "cpu_mean_pct": 5} for name in hil.SERVICES}
     services["microduck-voice"].update(rss_peak_mb=60, cpu_mean_pct=23)
     services["microduck-control"] = {"state": "inactive", "pid": 0}
+    services["microduck-tof"].update(rss_peak_mb=6, cpu_mean_pct=0.8)
     return {
         "meta": {"hostname": "radxa-zero3"},
         "selftest": {"status": "PASS", "exit_code": 0},
         "resources": {"status": "PASS", "soc_temp_max_c": 73, "mem_available_min_mb": 290, "services": services},
-        "imu": {"status": "PASS", "seq_gaps": 0, "configured_rate_hz": 1000, "rate_hz": 992, "dt_p99_ms": 1.5},
+        "imu": {"status": "PASS", "seq_gaps": 0, "configured_rate_hz": 1000, "rate_hz": 992, "dt_p99_ms": 1.5,
+                "regular": {"rate_hz": 100, "dt_p99_ms": 10.5, "first_valid_ms": 12}},
         "cam": {"status": "PASS", "seq_gaps": 0, "first_frame_ms": 320, "configured_fps": 20, "actual_fps": 20},
+        "tof": {"status": "PASS", "seq_gaps": 0, "configured_fps": 15, "actual_fps": 14.8},
         "voice_bench": {"status": "PASS", "neg_false_alarms": 0, "pos_recall": 0.98, "rtf": 0.2, "peak_mb": 55},
     }
 
@@ -64,7 +73,9 @@ class ParserTests(unittest.TestCase):
     def test_socket_paths_match_paths_hpp(self):
         source = (ROOT / "libs/ipc/include/microduck/ipc/paths.hpp").read_text(encoding="utf-8")
         paths = dict(re.findall(r'\b(\w+_SOCK)\[\]\s*=\s*"([^"]+)"', source))
-        expected = {name: paths[name] for name in ("CAM_STATE_SOCK", "CAM_STREAM_SOCK", "IMU_STATE_SOCK", "IMU_FAST_SOCK")}
+        expected = {name: paths[name] for name in (
+            "CAM_STATE_SOCK", "CAM_STREAM_SOCK", "IMU_STATE_SOCK", "IMU_FAST_SOCK", "TOF_STATE_SOCK", "TOF_FAST_SOCK",
+        )}
         actual = {name: value for name, value in vars(hil).items()
                   if isinstance(value, str) and value.startswith("/run/microduck/")}
         self.assertEqual(actual, expected)
@@ -142,6 +153,41 @@ class ParserTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "timestamps did not increase"):
             hil.imu_statistics([packets[0], packets[0]])
 
+    def test_cpu_residency(self):
+        with tempfile.TemporaryDirectory() as directory:
+            policy = Path(directory)
+            self.assertEqual(hil.time_in_state(policy), {})
+            (policy / "stats").mkdir()
+            stats = policy / "stats/time_in_state"
+            stats.write_text("408000 40\n1800000 60\n", encoding="utf-8")
+            before = hil.time_in_state(policy)
+            after = {408000: 70, 1800000: 70}
+            self.assertEqual(hil.residency_percent(before, after), {"408000": 75, "1800000": 25})
+            for invalid in (before, {}, {408000: 0, 1800000: 120}):
+                self.assertEqual(hil.residency_percent(before, invalid), {})
+
+    def test_cpu_policy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            policy = Path(directory)
+            (policy / "scaling_cur_freq").write_text("1800000\n", encoding="utf-8")
+            (policy / "scaling_governor").write_text("ondemand\n", encoding="utf-8")
+            self.assertEqual(hil.read_cpu_policy(policy), {"current_khz": 1800000, "governor": "ondemand"})
+            (policy / "scaling_cur_freq").write_text("unavailable\n", encoding="utf-8")
+            (policy / "scaling_governor").unlink()
+            self.assertEqual(hil.read_cpu_policy(policy), {"current_khz": None, "governor": None})
+
+    def test_imu_regular_publication_timing(self):
+        def packet(seq, stamp_ms, valid=True, online=True):
+            return json.dumps({"seq": seq, "valid": valid, "online": online}), stamp_ms * 1_000_000
+
+        samples = [packet(0, 2, valid=False), packet(102, 11), packet(112, 21), packet(122, 31)]
+        regular = hil.imu_state_statistics(samples, 1_000_000)
+        self.assertEqual((regular["frames"], regular["rate_hz"], regular["dt_p99_ms"]), (3, 100, 10))
+        self.assertEqual(regular["first_valid_ms"], 10)
+        self.assertNotIn("seq_gaps", regular)
+        with self.assertRaisesRegex(ValueError, "went offline"):
+            hil.imu_state_statistics(samples + [packet(0, 41, valid=False, online=False)], 0)
+
     def test_cam_statistics_timing_sequence_and_flags(self):
         packets = [cam_packet(10, 1_000_000_000, 1), cam_packet(11, 1_050_000_000, 2),
                    cam_packet(12, 1_100_000_000, 5), cam_packet(14, 1_200_000_000, 0)]
@@ -185,6 +231,7 @@ class GateTests(unittest.TestCase):
     def test_hard_limits_and_exact_messages(self):
         cases = [
             (("resources", "soc_temp_max_c"), 79.5, "resources.soc_temp_max_c: 79.5 > 78"),
+            (("resources", "soc_temp_max_c"), 78, "resources.soc_temp_max_c: 78 must be < 78"),
             (("resources", "mem_available_min_mb"), 170, "resources.mem_available_min_mb: 170 < 180"),
             (("resources", "services", "microduck-voice", "rss_peak_mb"), 102,
              "resources.microduck-voice.rss_peak_mb: 102 > 95"),
@@ -193,9 +240,16 @@ class GateTests(unittest.TestCase):
             (("imu", "seq_gaps"), 2, "imu.seq_gaps: 2 > 0"),
             (("imu", "rate_hz"), 910, "imu.rate_hz: 910 < 920"),
             (("imu", "dt_p99_ms"), 5.1, "imu.dt_p99_ms: 5.1 > 5"),
+            (("imu", "regular", "rate_hz"), 91, "imu.regular.rate_hz: 91 < 92"),
             (("cam", "first_frame_ms"), 3200, "cam.first_frame_ms: 3200 > 3000"),
             (("cam", "actual_fps"), 16.9, "cam.actual_fps: 16.9 < 17"),
             (("cam", "seq_gaps"), 1, "cam.seq_gaps: 1 > 0"),
+            (("resources", "services", "microduck-tof", "rss_peak_mb"), 25,
+             "resources.microduck-tof.rss_peak_mb: 25 > 24"),
+            (("resources", "services", "microduck-tof", "cpu_mean_pct"), 3.1,
+             "resources.microduck-tof.cpu_mean_pct: 3.1 > 3"),
+            (("tof", "actual_fps"), 13.4, "tof.actual_fps: 13.4 < 13.5"),
+            (("tof", "seq_gaps"), 1, "tof.seq_gaps: 1 > 0"),
             (("voice_bench", "neg_false_alarms"), 1, "voice_bench.neg_false_alarms: 1 > 0"),
             (("voice_bench", "pos_recall"), 0.89, "voice_bench.pos_recall: 0.89 < 0.9"),
             (("voice_bench", "rtf"), 0.29, "voice_bench.rtf: 0.29 > 0.28"),
@@ -226,7 +280,8 @@ class GateTests(unittest.TestCase):
                                   "voice_bench.neg_false_alarms", "imu.dt_p99_ms", "cam.actual_fps"})
         self.assertIn("baseline resources.microduck-voice.rss_peak_mb: RSS increased by more than 20% and 5 MB (60 -> 75)",
                       result["failures"])
-        self.assertIn("baseline voice_bench.rtf: RTF increased by more than 15% (0.2 -> 0.24)", result["failures"])
+        self.assertIn("baseline voice_bench.rtf: voice throughput below 90% of baseline (0.2 -> 0.24)",
+                      result["failures"])
 
     def test_baseline_relative_edges_and_missing_active_metric(self):
         baseline = healthy_report()
@@ -235,13 +290,64 @@ class GateTests(unittest.TestCase):
         baseline["resources"]["services"]["microduck-cam"]["rss_peak_mb"] = 15
         report["resources"]["services"]["microduck-cam"]["rss_peak_mb"] = 20
         report["resources"]["services"]["microduck-voice"]["rss_peak_mb"] = 72
-        report["voice_bench"].update(rtf=0.23, pos_recall=0.93)
-        report["imu"]["dt_p99_ms"] = 2.5
+        baseline["voice_bench"]["rtf"] = 0.18
+        report["voice_bench"].update(rtf=0.2, pos_recall=0.98)
         report["cam"]["actual_fps"] = 18
         self.assertTrue(hil.evaluate_report(report, baseline=baseline)["passed"])
         del report["resources"]["services"]["microduck-voice"]["rss_peak_mb"]
         self.assertIn("resources.microduck-voice.rss_peak_mb: missing or invalid measurement",
                       hil.evaluate_report(report)["failures"])
+
+    def test_imu_p99_must_not_increase_on_either_socket(self):
+        baseline = healthy_report()
+        report = copy.deepcopy(baseline)
+        report["imu"]["dt_p99_ms"] += 0.1
+        report["imu"]["regular"]["dt_p99_ms"] += 0.1
+        failures = hil.evaluate_report(report, baseline=baseline)["failures"]
+        self.assertIn("baseline imu.dt_p99_ms: IMU fast p99 increased (1.5 -> 1.6)", failures)
+        self.assertIn("baseline imu.regular.dt_p99_ms: IMU regular p99 increased (10.5 -> 10.6)", failures)
+
+    def test_active_throughput_and_comparable_settings(self):
+        baseline = healthy_report()
+        baseline["imu"]["rate_hz"] = 1040
+        baseline["voice_bench"]["corpus_sha256"] = [["positive"], ["negative"]]
+        report = copy.deepcopy(baseline)
+        report["imu"]["rate_hz"] = 935
+        report["voice_bench"].update(pos_recall=0.97, corpus_sha256=[["other"], ["negative"]])
+        report["cam"]["configured_fps"] = 15
+        report["cam"]["actual_fps"] = 15
+        rows = {row["metric"]: row for row in hil.compare_baseline(report, baseline)}
+        self.assertEqual(rows["imu.rate_hz"]["status"], "FAIL")
+        self.assertEqual(rows["voice_bench.pos_recall"]["reason"], "different corpus_sha256")
+        self.assertEqual(rows["cam.actual_fps"]["reason"], "different configured_fps")
+        report["voice_bench"]["corpus_sha256"] = baseline["voice_bench"]["corpus_sha256"]
+        self.assertIn("baseline voice_bench.pos_recall: recall dropped below baseline (0.98 -> 0.97)",
+                      hil.evaluate_report(report, baseline=baseline)["failures"])
+
+    def test_idle_temperature_uses_tail_and_requires_full_idle_window(self):
+        full = healthy_report()
+        self.assertEqual(hil.evaluate_report(full)["idle_temperature"]["status"], "SKIP")
+        report = {field: full[field] for field in ("meta", "resources")}
+        report["resources"].update(workload="idle", duration_s=600, soc_samples_c=[65] * 481 + [59] * 120)
+        measured = hil.evaluate_report(report)
+        self.assertTrue(measured["passed"])
+        self.assertEqual(measured["idle_temperature"], {"status": "PASS", "target_c": 60, "steady_c": 59,
+                                                        "tail_samples": 120, "tail_delta_c": 0})
+        report["resources"]["soc_samples_c"][-120:] = [59] * 60 + [61] * 60
+        result = hil.evaluate_report(report, baseline=measured)
+        self.assertFalse(result["passed"])
+        self.assertEqual(result["idle_temperature"]["tail_delta_c"], 2)
+        self.assertIn("idle_temperature.steady_c: 60 must be < 60", result["failures"])
+        self.assertEqual(result["baseline_comparison"][0]["delta"], 1)
+        report["resources"]["duration_s"] = 10
+        self.assertEqual(hil.evaluate_report(report)["idle_temperature"]["status"], "SKIP")
+
+    def test_active_thermal_and_memory_limits(self):
+        report = healthy_report()
+        report["active_limits"] = {"status": "PASS", "soc_temp_max_c": 78, "mem_available_min_mb": 179}
+        self.assertEqual(hil.evaluate_report(report)["failures"], [
+            "active_limits.soc_temp_max_c: 78 must be < 78", "active_limits.mem_available_min_mb: 179 < 180",
+        ])
 
     def test_optional_hardware_and_wav_skips(self):
         report = healthy_report()
@@ -294,6 +400,40 @@ class CollectionTests(unittest.TestCase):
             hil.remote_collection(args, SOURCE)
         ssh.assert_not_called()
 
+    def test_resources_only_does_not_start_active_probes(self):
+        args = hil.argument_parser().parse_args(["--on-board", "--resources-only", "--resource-seconds", "600"])
+        report = healthy_report()
+        with patch.multiple(hil, collect_meta=Mock(return_value=report["meta"]),
+                            collect_resources=Mock(return_value=report["resources"]),
+                            collect_selftest=Mock(), measure_tof=Mock(), collect_imu=Mock(),
+                            collect_cam=Mock(), collect_voice=Mock()):
+            self.assertEqual(hil.collect_board(args), {"meta": report["meta"],
+                             "resources": {**report["resources"], "workload": "idle"}})
+            hil.collect_resources.assert_called_once_with(600)
+            for name in ("collect_selftest", "measure_tof", "collect_imu", "collect_cam", "collect_voice"):
+                getattr(hil, name).assert_not_called()
+
+    def test_resources_only_ssh_forwards_mode_and_uses_shorter_timeout(self):
+        args = hil.argument_parser().parse_args(["--remote", "radxa@example.test", "--resources-only"])
+        result = subprocess.CompletedProcess([], 0, b"{}", b"")
+        with patch.object(hil, "command", return_value=result), patch.object(hil.subprocess, "run", return_value=result) as ssh:
+            hil.remote_collection(args, SOURCE)
+        self.assertIn("--resources-only", shlex.split(ssh.call_args.args[0][-1]))
+        self.assertEqual(ssh.call_args.kwargs["timeout"], 40)
+
+    def test_active_limits_sample_after_the_last_probe(self):
+        done = Mock()
+        done.is_set.side_effect = [False, True]
+        with patch.object(hil, "read_temperatures", side_effect=[
+            {"soc": {"type": "soc-thermal", "temp_c": 62}}, {"soc": {"type": "soc-thermal", "temp_c": 71}},
+        ]), patch.object(Path, "read_text", side_effect=[
+            "MemTotal: 1048576 kB\nMemAvailable: 307200 kB\n",
+            "MemTotal: 1048576 kB\nMemAvailable: 256000 kB\n",
+        ]):
+            limits = hil.collect_active_limits(done)
+        done.wait.assert_called_once_with(1)
+        self.assertEqual(limits, {"status": "PASS", "samples": 2, "soc_temp_max_c": 71, "mem_available_min_mb": 250})
+
     def test_optional_probes_distinguish_offline_and_protocol_failure(self):
         with patch.object(hil, "read_state", side_effect=TimeoutError):
             self.assertEqual(hil.collect_imu(2), {"status": "SKIP", "reason": "hardware offline"})
@@ -306,6 +446,31 @@ class CollectionTests(unittest.TestCase):
             self.assertEqual(hil.collect_cam(2), {"status": "SKIP", "reason": "hardware offline"})
         with patch.object(hil, "read_state", return_value={"online": True, "status": {"rate": 0}}):
             self.assertEqual(hil.run_probe(hil.collect_imu, 2)["status"], "FAIL")
+
+    def test_measure_tof_stream_and_detached_sensor(self):
+        state = {"online": True, "valid": True, "state": "ranging", "resolution": 64, "freq_hz": 15}
+        packets = [tof_packet(10, 100000000, 2010, 59), tof_packet(11, 167000000, 2160, 61),
+                   tof_packet(13, 234000000, 2200, 60)]
+        with patch.multiple(hil.socket, AF_UNIX=1, SOCK_SEQPACKET=5, create=True), patch.object(
+            hil.socket, "socket"
+        ) as create_socket, patch.object(hil, "receive_stream", return_value=iter(packets)), patch.object(
+            hil, "read_state", return_value=state
+        ):
+            client = create_socket.return_value.__enter__.return_value
+            client.recv.return_value = json.dumps(state).encode()
+            result = hil.measure_tof(2)
+            self.assertEqual(result["status"], "PASS")
+            self.assertEqual((result["frames"], result["seq_gaps"], result["dt_p99_ms"]), (3, 1, 67.0))
+            self.assertAlmostEqual(result["actual_fps"], 2 / 0.134)
+            self.assertAlmostEqual(result["spi_read_mean_us"], 6370 / 3)
+            self.assertAlmostEqual(result["spi_read_p99_us"], 2199.2)
+            self.assertAlmostEqual(result["valid_zone_ratio"], 60 / 64)
+            client.recv.return_value = b'{"state":"sleeping","error":"-"}'
+            self.assertEqual(hil.measure_tof(2), {"status": "SKIP", "reason": "ToF sensor detached"})
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            hil.parse_tof_frame(packets[0][:-1] + bytes([packets[0][-1] ^ 1]))
+        with self.assertRaisesRegex(ValueError, "length"):
+            hil.parse_tof_frame(packets[1][:-1])
 
     def test_resource_window_uses_elapsed_ticks_and_inactive_unit(self):
         clock = [0.0]
@@ -333,7 +498,7 @@ class CollectionTests(unittest.TestCase):
              ), patch.object(hil.time, "sleep", side_effect=sleep):
             report = hil.collect_resources(2)
         self.assertEqual(report["status"], "PASS")
-        self.assertEqual((report["samples"], report["duration_s"]), (3, 2))
+        self.assertEqual((report["samples"], report["duration_s"], report["soc_samples_c"]), (3, 2, [71, 72, 73]))
         self.assertEqual((report["soc_temp_mean_c"], report["soc_temp_max_c"], report["mem_available_min_mb"]), (72, 73, 298))
         voice = report["services"]["microduck-voice"]
         self.assertEqual((voice["cpu_mean_pct"], voice["rss_peak_mb"], voice["hwm_peak_mb"]), (30, 62, 72))

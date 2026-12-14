@@ -1,0 +1,29 @@
+/dts-v1/;
+/plugin/;
+
+/ {
+    metadata {
+        title = "Enable VL53L8CX ToF on SPI3-M1 CS0";
+        compatible = "radxa,zero3";
+        category = "misc";
+        exclusive = "GPIO4_C2", "GPIO4_C3", "GPIO4_C5", "GPIO4_C6";
+        description = "VL53L8CX on header pins 19, 21, 23 and 24.";
+    };
+};
+
+&spi3 {
+    status = "okay";
+    #address-cells = <1>;
+    #size-cells = <0>;
+    pinctrl-names = "default", "high_speed";
+    pinctrl-0 = <&spi3m1_cs0 &spi3m1_pins>;
+    pinctrl-1 = <&spi3m1_cs0 &spi3m1_pins_hs>;
+    max-freq = <20000000>;
+
+    spidev@0 {
+        compatible = "rockchip,spidev";
+        status = "okay";
+        reg = <0>;
+        spi-max-frequency = <3000000>;
+    };
+};

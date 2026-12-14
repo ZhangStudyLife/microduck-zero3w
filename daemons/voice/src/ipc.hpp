@@ -17,6 +17,7 @@ public:
     void poll(const std::function<void(int, const std::string&)>& on_cmd);
     void send_line(int fd, const std::string& line);
     void broadcast(const std::string& line);
+    bool has_clients() const { return !clients_.empty(); }
 
 private:
     struct Client { int fd; std::string pending; };

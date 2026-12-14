@@ -378,9 +378,14 @@ void ImuService::run() {
     auto next_cycle = Clock::now();
     std::vector<pollfd> fds;
     fds.reserve(36);
+    const auto idle = [&] { return online_ && regular_.empty() && fast_.empty() && !flash_job_.valid(); };
+    std::uint32_t idle_rx = 0;
+    bool have_idle_rx = false;
+    auto next_discard = Clock::time_point{};
 
     while (true) {
         finish_flash();
+        const bool was_idle = idle();
         fds.assign({
             {state_socket_.fd, POLLIN, 0}, {fast_socket_.fd, POLLIN, 0},
             {control_socket_.fd, POLLIN, 0},
@@ -388,7 +393,8 @@ void ImuService::run() {
         });
         for (int fd : regular_) fds.push_back({fd, POLLIN, 0});
         for (int fd : fast_) fds.push_back({fd, POLLIN, 0});
-        const auto delay = std::chrono::ceil<std::chrono::milliseconds>(next_cycle - Clock::now()).count();
+        const auto deadline = was_idle && have_idle_rx ? std::min(next_cycle, next_discard) : next_cycle;
+        const auto delay = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
         const int ready = poll(fds.data(), fds.size(), delay > 0 ? int(delay) : 0);
         if (ready < 0) {
             if (errno == EINTR) continue;
@@ -408,12 +414,42 @@ void ImuService::run() {
         remove_closed(fast_, fast_start);
         if (fds[0].revents & POLLIN) accept_subscribers(state_socket_.fd, regular_);
         if (fds[1].revents & POLLIN) accept_subscribers(fast_socket_.fd, fast_);
-        if (fds[2].revents & POLLIN) control();
+        const bool resumed = was_idle && (!regular_.empty() || !fast_.empty());
+        const bool control_ready = fds[2].revents & POLLIN;
+        if (!was_idle || resumed || control_ready) have_idle_rx = false;
+        if (resumed) sample_ = {};
+        if (was_idle && (resumed || control_ready)) next_cycle = Clock::now();
+        // Clear idle UART backlog before delivering fresh poses or waiting for a control reply.
+        if (was_idle && (resumed || control_ready) && !imu_.discard_input()) {
+            imu_.close();
+            online_ = false;
+            next_scan_ = Clock::now() + 1s;
+        }
+        if (control_ready) control();
 
         auto now = Clock::now();
         if (online_ && imu_.native_handle() >= 0 && (now >= next_cycle || fds[3].revents)) {
-            At32ImuState ignored;
-            if (!imu_.read(ignored, 0) && errno != ETIMEDOUT) {
+            if (const auto received = idle() ? imu_.received_bytes() : std::nullopt; received) {
+                if (!have_idle_rx) next_discard = now;
+                if (have_idle_rx && *received != idle_rx) last_frame_ = now;
+                idle_rx = *received;
+                have_idle_rx = true;
+            } else {
+                At32ImuState ignored;
+                const bool ok = imu_.read(ignored, 0) || errno == ETIMEDOUT;
+                if (!ok || (idle() && !imu_.discard_input())) {
+                    imu_.close();
+                    online_ = false;
+                    next_scan_ = now + 1s;
+                }
+            }
+        }
+        if (idle() && have_idle_rx && now >= next_discard) {
+            // A full 92-byte pose at 1 kHz fills N_TTY in 45 ms. Leave half the
+            // buffer for scheduling jitter so flush_to_ldisc never spins on a full queue.
+            const auto rate = std::max<unsigned>(status_.config.rate_hz, 1);
+            next_discard = now + std::min(150ms, std::chrono::milliseconds(20000 / rate));
+            if (!imu_.discard_input()) {
                 imu_.close();
                 online_ = false;
                 next_scan_ = now + 1s;
@@ -429,8 +465,9 @@ void ImuService::run() {
         now = Clock::now();
         if (now >= next_cycle) {
             if (!regular_.empty()) publish();
-            next_cycle += 10ms;
-            if (next_cycle <= now) next_cycle = now + 10ms;
+            const auto period = idle() ? 150ms : 10ms;
+            next_cycle += period;
+            if (next_cycle <= now) next_cycle = now + period;
         }
     }
 }

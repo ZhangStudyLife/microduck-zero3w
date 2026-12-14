@@ -1,6 +1,6 @@
 find_program(DTC dtc REQUIRED)
 set(outputs)
-foreach(name microduck-audio s288-spi1-tx zero3w-uart-115200)
+foreach(name microduck-audio s288-spi1-tx zero3w-uart-115200 tof-spi3-cs0)
     set(src "${CMAKE_CURRENT_SOURCE_DIR}/overlays/${name}.dtso")
     set(out "${CMAKE_CURRENT_BINARY_DIR}/${name}.dtbo")
     add_custom_command(OUTPUT "${out}" COMMAND "${DTC}" -@ -I dts -O dtb -o "${out}" "${src}"
