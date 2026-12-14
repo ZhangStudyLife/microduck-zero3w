@@ -53,6 +53,7 @@ sudo sh -c 'install -d -m 0755 /etc/apt/keyrings && curl -fsSL https://zhangstud
 - [日常降温与热设计](docs/thermal-cooling-design.md)
 - [语音唤醒板端实测](daemons/voice/BENCHMARK_REPORT.md)
 - [AIC8800 蓝牙断连卡死踩坑记录](docs/bluetooth-aic8800-notes.md)
+- [S288 14 轴单总线丢包排查与软件修复记录](docs/s288-bus-signal-notes.md)
 - [Wi-Fi / 蓝牙重启稳定性测试](tools/radio-audit/README.md)
 - [语音运行库打包](packaging/speech-runtime/README.md) · [rsdk 无桌面镜像制作](image/rsdk/README.md)
 
