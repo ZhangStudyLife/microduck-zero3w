@@ -9,6 +9,7 @@ import { CamView } from '@/views/CamView'
 import { GamepadView } from '@/views/GamepadView'
 import { ImuView } from '@/views/ImuView'
 import { TofView } from '@/views/TofView'
+import { ControlView } from '@/views/ControlView'
 import { VoiceView } from '@/views/VoiceView'
 
 const TAB_IDS = new Set<string>(TABS.map((t) => t.id))
@@ -90,6 +91,7 @@ export function App() {
         <ImuView active={activeTab === 'imu'} theme={theme} onLinkStatus={updateLinkStatus} />
         <CamView active={activeTab === 'cam'} theme={theme} onLinkStatus={updateLinkStatus} />
         <VoiceView active={activeTab === 'voice'} theme={theme} onLinkStatus={updateLinkStatus} />
+        {activeTab === 'control' && <ControlView onLinkStatus={updateLinkStatus} />}
         <TofView active={activeTab === 'tof'} theme={theme} onLinkStatus={updateLinkStatus} />
       </main>
     </>

@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react'
 import { pageId, usePageReady } from './presence'
 
-export type ModuleName = 'gamepad' | 'imu' | 'cam' | 'voice' | 'tof'
+export type ModuleName = 'gamepad' | 'imu' | 'cam' | 'voice' | 'tof' | 'control'
 
 export const TABS: readonly { id: ModuleName; label: string }[] = [
   { id: 'gamepad', label: '手柄' },
@@ -9,6 +9,7 @@ export const TABS: readonly { id: ModuleName; label: string }[] = [
   { id: 'cam', label: '摄像头' },
   { id: 'voice', label: '语音' },
   { id: 'tof', label: 'ToF' },
+  { id: 'control', label: '运动控制' },
 ]
 
 export const MCU_ERRORS = [
@@ -125,7 +126,7 @@ export function useModuleStream<T = Record<string, unknown>>(
           onPacketRef.current({ online: false, state: 'unavailable' } as unknown as T)
         }
       }
-      const limit = module === 'gamepad' ? 350 : 1500
+      const limit = module === 'control' ? 220 : module === 'gamepad' ? 350 : 1500
       watchdog = window.setInterval(() => {
         if (performance.now() - lastPacket > limit) {
           onPacketRef.current({ online: false, state: 'unavailable' } as unknown as T)

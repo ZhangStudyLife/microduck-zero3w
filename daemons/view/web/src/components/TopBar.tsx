@@ -93,7 +93,7 @@ export function TopBar({
         aria-label="模块"
         role="tablist"
         data-glass-host=""
-        className={`fixed left-1/2 z-50 -translate-x-1/2 isolate inline-grid grid-cols-5 items-center rounded-full border border-[var(--line)] bg-white/55 p-1 shadow-lg backdrop-blur-xl select-none dark:bg-white/[0.08] bottom-[calc(10px+env(safe-area-inset-bottom))] w-[min(calc(100vw-16px),412px)] md:top-2.5 md:bottom-auto md:w-[412px] ${
+        className={`fixed left-1/2 z-50 -translate-x-1/2 isolate inline-grid grid-cols-[repeat(5,1fr)_1.5fr] items-center rounded-full border border-[var(--line)] bg-white/55 p-1 shadow-lg backdrop-blur-xl select-none dark:bg-white/[0.08] bottom-[calc(10px+env(safe-area-inset-bottom))] w-[min(calc(100vw-16px),485px)] md:top-2.5 md:bottom-auto md:w-[485px] ${
           webglReady ? 'webgl-ready' : 'fallback-mode'
         }`}
       >
@@ -112,7 +112,7 @@ export function TopBar({
               tabIndex={selected ? 0 : -1}
               onClick={() => onSelectTab(tab.id)}
               onKeyDown={handleKeyDown}
-              className={`relative inline-flex h-10 md:h-9 w-full cursor-pointer items-center justify-center rounded-full px-2 text-[13.5px] font-semibold whitespace-nowrap outline-none transition-colors duration-200 [[data-glass-moving]_&]:transition-none focus-visible:ring-2 focus-visible:ring-[#3291FF] ${
+              className={`relative inline-flex h-10 md:h-9 w-full cursor-pointer items-center justify-center rounded-full px-0.5 text-xs sm:text-[13.5px] font-semibold whitespace-nowrap outline-none transition-colors duration-200 [[data-glass-moving]_&]:transition-none focus-visible:ring-2 focus-visible:ring-[#3291FF] ${
                 selected
                   ? 'text-neutral-900 dark:text-white [[data-glass-traveling]_&]:text-neutral-500 dark:[[data-glass-traveling]_&]:text-neutral-400'
                   : 'text-neutral-600 hover:text-neutral-950 dark:text-neutral-400 dark:hover:text-white'

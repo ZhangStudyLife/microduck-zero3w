@@ -409,6 +409,18 @@ std::string encode_tof(std::string_view action, json_object* body) {
 }
 
 std::string encode(std::string_view module, std::string_view action, json_object* body) {
+    if (module == "control") {
+        if (action!="imu-bed" && action!="imu-stand" &&
+            action!="connect" && action!="calibrate" && action!="start" && action!="shadow" &&
+            action!="command" && action!="reset" && action!="stop") return {};
+        auto* token=field(body,"session",json_type_string);
+        auto seq=integer(body,"seq"), key=integer(body,"key");
+        if (!token || json_object_get_string_len(token)!=32 || seq<=0 || key<0 || key>6) return {};
+        std::string id(json_object_get_string(token),32);
+        if (id.find_first_not_of("0123456789abcdef")!=std::string::npos) return {};
+        auto now=std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count();
+        return std::string(action)+" "+id+" "+std::to_string(seq)+" "+std::to_string(now)+" "+std::to_string(key);
+    }
     if (module == "tof") return encode_tof(action, body);
     if (module == "gamepad" && action == "rumble") {
         const int left = integer(body, "left"), right = integer(body, "right"), duration = integer(body, "duration");
@@ -507,7 +519,7 @@ public:
 
 private:
     void finish(short events) {
-        char packet[4097]{};
+        char packet[8193]{};
         const auto received = events & EV_READ ? recv(fd_, packet, sizeof(packet) - 1, MSG_DONTWAIT) : -1;
         event_free(reply_);
         close(fd_);
@@ -910,9 +922,12 @@ class App {
 public:
     explicit App(event_base* base)
         : gamepad_(base, GAMEPAD_STATE_SOCK, true, 15ms), imu_(base, IMU_STATE_SOCK, false, 10ms),
-          cam_(base, CAM_STATE_SOCK, false, 40ms), tof_(base, TOF_STATE_SOCK, false, 60ms), gamepad_control_(base, GAMEPAD_CONTROL_SOCK, true),
+          cam_(base, CAM_STATE_SOCK, false, 40ms), tof_(base, TOF_STATE_SOCK, false, 60ms),
+          motion_(base, CONTROL_STATE_SOCK, false, 20ms), gamepad_control_(base, GAMEPAD_CONTROL_SOCK, true),
           imu_control_(base, IMU_CONTROL_SOCK, false), cam_control_(base, CAM_CONTROL_SOCK, false),
           tof_control_(base, TOF_CONTROL_SOCK, false),
+          motion_cmd_(base, CONTROL_CMD_SOCK, false), connect_(base, CONTROL_START_SOCK, false),
+          emergency_(base, CONTROL_CMD_SOCK, false), status_(base, CONTROL_CMD_SOCK, false),
           cam_stream_(base), cam_webrtc_(base, cam_stream_), voice_(base, VOICE_SOCK) {
         cam_stream_.set_webrtc(&cam_webrtc_);
         expiry_ = evtimer_new(base, [](evutil_socket_t, short, void* arg) {
@@ -936,6 +951,7 @@ public:
             return respond(req, 409, R"({"ok":false,"error":"inactive"})");
         if (method == EVHTTP_REQ_GET && path == "/api/events") {
             const auto module = parameter(uri, "module=");
+            if (module == "control") return motion_.attach(req, page);
             if (module == "gamepad") return gamepad_.attach(req, page);
             if (module == "cam") return cam_.attach(req, page);
             if (module == "imu") return imu_.attach(req, page);
@@ -947,12 +963,20 @@ public:
         if (method == EVHTTP_REQ_GET && video)
             return cam_stream_.attach(req, path == "/api/cam/stream.mjpeg", page);
         if (method == EVHTTP_REQ_GET || method == EVHTTP_REQ_HEAD) {
+            if (path == "/api/control/status") return status_.send(req,"status",false);
+            if (path == "/static/astra.glb") return send_file(req,"/astra.glb","model/gltf-binary");
+            if (path == "/static/astra.json") return send_file(req,"/astra.json","application/json");
             if (path == "/") return send_file(req, "/index.html", "text/html; charset=utf-8");
             if (path == "/static/view.css") return send_file(req, "/view.css", "text/css; charset=utf-8");
             if (path == "/static/view.js") return send_file(req, "/view.js", "application/javascript; charset=utf-8");
             if (path == "/static/scene.js") return send_file(req, "/scene.js", "application/javascript; charset=utf-8");
         }
         if (method == EVHTTP_REQ_POST) {
+            if (path.substr(0,13)=="/api/control/") {
+                auto action=path.substr(13);
+                auto& port=action=="connect"?connect_:action=="stop"?emergency_:motion_cmd_;
+                return handle(req,"control",action,port);
+            }
             if (path.substr(0, 9) == "/api/tof/") return handle(req, "tof", path.substr(9), tof_control_);
             if (path.substr(0, 9) == "/api/cam/") return handle(req, "cam", path.substr(9), cam_control_);
             if (path.substr(0, 9) == "/api/imu/") return handle(req, "imu", path.substr(9), imu_control_);
@@ -973,7 +997,7 @@ private:
         cam_stream_.release(page);
         cam_webrtc_.release(page);
         if (media_only) return;
-        for (Feed* feed : {&gamepad_, &imu_, &tof_, &cam_}) feed->release(page);
+        for (Feed* feed : {&gamepad_, &imu_, &tof_, &cam_, &motion_}) feed->release(page);
         voice_.release(page);
     }
 
@@ -1076,7 +1100,7 @@ private:
             respond(req, 400, R"({"ok":false,"error":"arguments"})");
             return;
         }
-        const bool mutates = action == "cal" || action == "set" || action == "save" || action == "rumble" ||
+        const bool mutates = module == "control" || action == "cal" || action == "set" || action == "save" || action == "rumble" ||
             (module == "tof" && (action == "sleep" || action == "wake" || action == "reset"));
         port.send(req, command, mutates);
     }
@@ -1113,8 +1137,9 @@ private:
         voice_.handle_post(req, action, input_json.get());
     }
 
-    Feed gamepad_, imu_, cam_, tof_;
+    Feed gamepad_, imu_, cam_, tof_, motion_;
     Control gamepad_control_, imu_control_, cam_control_, tof_control_;
+    Control motion_cmd_, connect_, emergency_, status_;
     CamStream cam_stream_;
     CamWebRtc cam_webrtc_;
     VoiceBridge voice_;

@@ -1,6 +1,6 @@
 [Unit]
 Description=MicroDuck web debug console
-Wants=microduck-imu.service microduck-gamepad.service microduck-cam.service microduck-voice.service
+Wants=microduck-control.socket microduck-imu.service microduck-gamepad.service microduck-cam.service microduck-voice.service
 After=microduck-imu.service microduck-gamepad.service microduck-cam.service microduck-voice.service
 
 [Service]

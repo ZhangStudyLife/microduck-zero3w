@@ -1,43 +1,39 @@
-# S288 舵机与关节控制（`microduck-control`）
+# 63astra R4 标定与运动控制
 
-`robotd` 负责接管 S288 电机总线（`/dev/spidev1.0` 发送、`/dev/ttyS4` 接收，每 20 ms 轮询一次 ID 0–14），管理关节标定和位置控制。
+在 [运动控制](http://10.29.0.9:8080/#control) 操作。板端 robotd 独占 S288，总线和策略周期 20 ms。打开页面只订阅遥测。网页启动时只需要监听连接 socket，microduck-control.service 保持 disabled。
 
-> **安全提醒**：为了防止板子一开机就接管电机，`microduck-control.service` 安装后**默认是关闭的**。启动后，挂在总线上的电机会收到**模式 0（锁定）**指令——注意锁定不是撤力，只是锁住当前位置。真正做位置控制需要另外对关节执行使能（`arm`）。
+## 日常标定
 
-## 启动与停止
+1. 14 轴无嘴、装头顶壳，取出电池并接外部电源。R4 网格伸入电池仓，禁止带电池入床。托稳机身后点「零力矩观察」。所有关节都可能因自重转动。
+2. 确认 14/14 且零力矩指令均已应答。应答只能证明通信正常，首次装配仍需验证实际放松状态。理顺线束，令后架、头壳、大小腿和双脚跟落座，脚跟贴实同一承托面。勿强行把脚压向端挡。
+3. 出现「仰卧静止」后点一次「R4 一键标定」。通常约 2 秒，最多 5 秒，期间不碰机身。偶发缺帧时跳过整组，累计采满 100 组完整反馈才保存。同一轴连续 5 次缺帧、舵机硬件错误、位置波动过大或 IMU 异常都会中止。失败时查页面故障原因，重新落座、复位后再采。不要在床上重置 IMU 姿态。
+4. 每次标定成功后，14 轴立即使用本次测得的零点。旧配置仅备份到工作目录下的 joints.conf.*.bak。
+5. 断开供电再装回电池。离开台架后，托稳躯干，让双脚分开悬空。点击「开始运行」，保持扶持直到回正，再将双脚平稳放到地面。真实测试需现场保护与独立断电手段。本版不支持倒地自行翻身。
 
-```sh
-# 启用并立刻启动服务
-sudo systemctl enable --now microduck-control.service
+参考 [MicroDuck 的回正过渡](https://github.com/pollen-robotics/microduck/blob/258add0bb8478a2bab06c63c3174f25282b2d797/robotd/src/main.rs#L2061-L2098)，点击「开始运行」不要求预先摆正关节或机身倾角，程序从当前 14 轴实测角度线性插值 100 拍（约 2 秒，增益前 1 秒软启）平稳回到 0° 站姿；回正完成后倾角进入 35° 以内连续 5 拍自动切入原地平衡（未扶正前持续柔和保持 0° 站姿）。行走与平衡阶段直接使用 ONNX 策略与训练一致的 ±0.35 rad 低通输出，保留舵机硬件故障、过温、供电电压防抖（200 ms）、连续丢帧（8 帧）、IMU 失效（150 ms）以及平衡/行走期 >60° 持续 200 ms 的倾倒保护。
 
-# 停止服务并取消开机自启
-sudo systemctl disable --now microduck-control.service
-```
+按住 W/S 前后、A/D 横移、Q/E 左右转，点按屏幕方向按钮作用相同。松开回站，多键同时按下归零。切出窗口或切换标签时自动松开移动键并保持原地平衡；**点击停止、空格、Esc 或关闭页面会立即撤力。** 网络中断后 300 ms 停步归零，2000 ms 触发保护撤力。出现「撤力未确认」时不得依赖网页判断实际出力。人工排除问题后复位，重新开始才能带力。
 
-## 常用命令（`robotctl`）
+## 首次装配与换件
 
-```sh
-robotctl status                    # 查看总线和各在线电机状态
-robotctl watch                     # 实时刷新状态
-robotctl joints                    # 列出所有关节的标定与限位状态
-robotctl joint calibrate NAME      # 交互式标定单个关节（零点 → 远端 → 近端 → 回中）
-robotctl joint arm NAME            # 使能关节并保持当前位置
-robotctl joint move NAME 15        # 移动到指定机械角度（单位：度）
-robotctl joint home NAME           # 回到标定零点
-robotctl joint stop NAME           # 停止该关节位置控制
-robotctl lock-all                  # 全部切回模式 0 锁定
-robotctl --help                    # 查看完整命令列表
-```
+在「零力矩观察」中点「IMU 姿态标定」。先将鸭子仰卧在 R4 上，点「采集仰卧」。再扶住躯干站正，点「采集站姿并保存」。不要求精确水平或竖直。只取两次向上的传感器主轴及符号作为机身前、上方向，左方向由上叉乘前确定。站姿略歪不会被记成角度补偿。两步完成后立即生效，保存在 /var/lib/microduck/control/imu-axes.conf。网页、策略和倾倒保护共用该方向。此操作不写 IMU 固件、Flash 或关节零点，也不自动批准带力。
 
-## 关节标定文件
+以机身前、左、上为 +X、+Y、+Z。右腿 0–4、左腿 5–9 均从踝到髋偏航。10–13 依次为颈俯仰、头俯仰、头偏航和头横滚。ID 14 只保留配置槽。未核验时暂用 +1 显示编码器变化，禁止据此确认实际极性。
 
-标定数据保存在 `/var/lib/microduck/control/joints.conf`。每台机器的机械零点和限位都不一样，**升级或重装软件不会覆盖这个文件**。
+AT32 串口协议沿用传感器原生右手轴，四元数按 wxyz 表示传感器到世界。IMUStudio 的板体网格中 GH 在传感器 −X 一端，元件面为 +Z。根据实装 GH 朝上、元件朝左，传感器 (x,y,z) 映射到机身 (−y,z,−x)。直立重力约 (0,0,−1)，仰卧约 (−1,0,0)。前倾、左抬、左转分别对应正 Pitch、Roll、Yaw，反向也应核对。网页显示相对航向，不估算绝对位移。
 
-如果是给同一台机器重刷系统，可以在首次启动服务前，把原来的 `joints.conf` 拷回这个路径并设好权限：
+用另一台设备保持网页处于零力矩观察，在开发机仓库根目录运行 `python -X utf8 tools/astra/check_install.py`。工具只读状态，检查仰卧、直立和三轴转动，按已知机械正方向测量各 ID 的输出轴与转子极性。每次只动一轴，轻微转动即可，遇到阻力停止。生成的 63astra.draft 只供人工复核。每行依次为关节名、绝对编码器符号和转子符号。更换舵机或改变安装方向后重新测量。
 
-```sh
-sudo chown microduck:microduck /var/lib/microduck/control/joints.conf
-sudo chmod 0600 /var/lib/microduck/control/joints.conf
-```
+确认手动双向动作、ID、姿态与 3D 模型一致后，由现场工程人员在复核的文件末尾记录 `axes-imu-verified`，作为 /etc/microduck/63astra.conf 安装，root 所有，microduck 组只读。仅在托稳并撤力后重启控制服务，重新进入观察并用 R4 更新零点。此时只允许影子推理。安装文件不能由网页写入。
 
-本机程序通过 `/run/microduck/control/control.sock` 和 `robotd` 通信。
+完成真实撤力、通信超时、机械和电气实测、影子推理及现场带力试验授权前，不填写下一行。该行格式是 `bench-approved 最低电压V 最高电压V 壳温上限℃ 绕组温度上限℃ 输出端估算力矩上限Nm`。值必须来自实际设备的审核记录。未提供通用默认值。未经验证的零点、传感器方向、增益、线束间隙和重心均可能导致跌倒。
+
+重复定位另做十次独立取放，每次保存一份 joints.conf。在仓库运行 `python -X utf8 tools/astra/check_install.py 文件1 … 文件10`。腿部极差目标 ≤1°，头颈 ≤2°。单次采样稳定不能证明重复定位达标。
+
+## 程序与复测
+
+- 状态使用 GET /api/control/status 和 SSE /api/events?module=control。控制服务未接管时允许返回 offline。连接、标定、影子、启动、指令、停止、复位分别为 POST /api/control/ 下的 connect、calibrate、shadow、start、command、stop、reset。请求含 32 位十六进制会话标识 session、递增 seq、方向 key，0–6 依次为静止、前、后、左、右、左转、右转。只在可信局域网使用，同源检查不能替代用户认证。
+- /var/lib/microduck/control/ 下保留 joints.conf 和 motion-*.jsonl。日志记录最近 600 个周期，含故障前状态和约 300 ms 撤力过程。目标、角度为度，转子位置为 rad，速度为 rad/s。原控制台的单轴带力和手动逐轴标定入口在实机模式禁用。旧 UART 测试入口仅允许伪终端。
+- 模型与参数见 [63astra.json](63astra.json)。训练范围与保护参数见 [astra.hpp](astra.hpp)。
+- 离线验证从两份独立的 63astra_RL 交付包副本开始。原版进入副本执行 replay.py。对第二份依次运行 export.py（参数为 CAD 的 mujoco_module 路径、第二份副本目录和网页静态资源目录），进入该副本执行 limits.py、replay.py、transitions.py。运行前将这些工具复制到副本。limits.py 会修改副本的 simulate.py，必须从全新副本开始。输出 JSONL 分别检查 passed、fall、protect 和 contacts。
+- tools/astra/bench.py 使用 PTY 和临时配置测试 robotd。附加 --imu 只订阅真实 IMU，电机仍由 PTY 模拟。vectors.py 用训练包 walk.npz 对照 ARM64 astra-test 输出。两类验证均不能替代真实 S288、保护架和站立行走验收。

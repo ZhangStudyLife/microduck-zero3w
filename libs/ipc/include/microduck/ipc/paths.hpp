@@ -1,5 +1,12 @@
 #pragma once
 
+inline constexpr char CONTROL_START_SOCK[] = "/run/microduck-astra.sock";
+inline constexpr char CONTROL_STATE_SOCK[] = "/run/microduck/control/state.sock";
+inline constexpr char CONTROL_CMD_SOCK[] = "/run/microduck/control/command.sock";
+inline constexpr char CONTROL_PROFILE[] = "/etc/microduck/63astra.conf";
+inline constexpr char CONTROL_IMU_AXES[] = "imu-axes.conf"; // relative to the control StateDirectory
+inline constexpr char CONTROL_MODEL[] = "/usr/share/microduck/control/63astra_walk.onnx";
+
 inline constexpr char TOF_STATE_SOCK[] = "/run/microduck/tof/state.sock";
 inline constexpr char TOF_FAST_SOCK[] = "/run/microduck/tof/state-fast.sock";
 inline constexpr char TOF_CONTROL_SOCK[] = "/run/microduck/tof/control.sock";

@@ -1,0 +1,9 @@
+[Unit]
+Description=MicroDuck explicit R4 connect endpoint
+
+[Socket]
+ListenDatagram=/run/microduck-astra.sock
+SocketMode=0660
+SocketUser=microduck
+SocketGroup=microduck
+RemoveOnStop=yes

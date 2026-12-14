@@ -28,10 +28,7 @@ sudo sh -c 'install -d -m 0755 /etc/apt/keyrings && curl -fsSL https://zhangstud
   ```sh
   sudo microduck-asr-model vad-paraformer
   ```
-- **启用舵机控制（需要时再开）**：为避免一开机就接管电机总线，舵机服务默认是关着的。准备好再手动启动：
-  ```sh
-  sudo systemctl enable --now microduck-control
-  ```
+- **63astra 运动控制**。从 8080 网页的「运动控制」进入，扶稳机身后点击「零力矩观察」。服务默认禁用，网页通过专用 socket 显式连接。首次使用参见 [R4 标定和装配检查](daemons/control/README.md)。
 
 > 装好之后，所有命令行工具（`camctl`、`gamepadctl`、`robotctl`、`fridayctl` 等）都自带 bash Tab 补全。
 

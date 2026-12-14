@@ -1,6 +1,7 @@
 #include <microduck/ipc/unix_address.hpp>
 #include <microduck/s288.hpp>
 #include "controller.hpp"
+#include "astra.hpp"
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -47,6 +48,13 @@ bool open_serial(const char* path, const char* spi, int& owner, S288Bus& bus) {
     owner=fd;return true;
 }
 int main(int argc,char** argv) {
+    bool astra_mode=argc>=3 && std::string(argv[1])=="--astra";
+    if(astra_mode){--argc;++argv;}
+    if(argc==2) {
+        char actual[4096];
+        if (!realpath(argv[1],actual) || std::string(actual).rfind("/dev/pts/",0)!=0) return 1;
+    }
+    if(argc==3 && !astra_mode){puts("SPI requires --astra");return 1;}
     if(argc!=2 && argc!=3){puts("usage: robotd RX_TTY [TX_SPI]");return 1;}
     for(unsigned id=0;id<15;++id)motors[id].joint.feedback.id=id;
     config_ok=joint::load(config_path,configs);
@@ -60,7 +68,9 @@ int main(int argc,char** argv) {
     if (!unix_address(address, path)) { perror("control socket"); return 1; }
     unlink(path.c_str());
     if(bind(listener,reinterpret_cast<sockaddr*>(&address),sizeof(address))<0 || listen(listener,8)<0){perror("IPC listen");return 1;}
-    std::signal(SIGINT,stop);std::signal(SIGTERM,stop);std::thread ipc(serve,listener);
+    std::signal(SIGINT,stop);std::signal(SIGTERM,stop);
+    if(astra_mode) return astra::run(argv[1],argc==3?argv[2]:nullptr,runtime,listener);
+    std::thread ipc(serve,listener);
     S288Bus bus;int owner=-1;auto retry=Clock::now(),next=retry;
     puts("robotd ready: 15 IDs / 50Hz; persistent enable intent; startup disabled");fflush(stdout);
     while(running) {

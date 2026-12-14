@@ -14,7 +14,7 @@
 | `microduck-gamepad` | 读蓝牙手柄输入、发振动 | `gamepad/state.sock`、`state-1khz.sock`、`control.sock` |
 | `microduck-voice` | 本地语音唤醒 + 云端/离线识别 | `voice/fridayd.sock` |
 | `microduck-view` | 8080 端口网页调试台，汇总上面几个服务 | 监听 TCP `8080` |
-| `microduck-control` | S288 舵机总线调度与关节控制（默认关闭） | `control/control.sock` |
+| `microduck-control` | 63astra 标定、S288 总线和 ONNX 步行控制（默认关闭） | `control/control.sock`、`control/state.sock`、`control/command.sock`。首次连接用 `/run/microduck-astra.sock` |
 
 公共 C++ 头文件都在 `libs/*/include/microduck/`，所有 socket 和配置路径统一定义在 `libs/ipc/include/microduck/ipc/paths.hpp`。
 
@@ -27,6 +27,8 @@
 | `/etc/microduck/gamepad.conf` | 蓝牙手柄 MAC 地址（改完重启 `microduck-gamepad`） |
 | `/etc/microduck/voice.conf` | 语音唤醒和识别配置 |
 | `/etc/microduck/secrets.env` | 豆包 API 密钥，需手动创建（`root:root`，权限 `0600`） |
+| `/etc/microduck/63astra.conf` | 机身极性、IMU 和电气验收记录，缺省禁止带力 |
+| `/usr/share/microduck/control/` | 步行 ONNX、模型清单和初始关节定义 |
 | `/var/lib/microduck/control/joints.conf` | 舵机关节标定数据（升级软件不会覆盖） |
 | `/usr/share/microduck/models/voice/` | 默认自带的语音唤醒模型和唤醒词 |
 | `/usr/share/microduck/models/asr/` | VAD 模型和按需下载的离线识别模型 |

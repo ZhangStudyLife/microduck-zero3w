@@ -143,6 +143,11 @@ def main():
               lambda: mode in ("enabled", "enabled-runtime") and command("systemctl", "is-active", control) == "active")
         path = Path("/run/microduck/control/control.sock")
         check(str(path), path.is_socket)
+    if Path("/lib/systemd/system/microduck-control.socket").exists():
+        check("@CONTROL_START_SOCK@", Path("@CONTROL_START_SOCK@").is_socket)
+    if Path("/run/microduck/control/control.sock").is_socket():
+        for endpoint in ("@CONTROL_STATE_SOCK@", "@CONTROL_CMD_SOCK@"):
+            check(endpoint, Path(endpoint).is_socket)
     for path in ("@CAM_STATE_SOCK@", "@CAM_CONTROL_SOCK@", "@CAM_STREAM_SOCK@", "@CAM_WARM_SOCK@", "@IMU_STATE_SOCK@",
                  "@IMU_FAST_SOCK@", "@IMU_CONTROL_SOCK@", "@GAMEPAD_STATE_SOCK@", "@GAMEPAD_FAST_SOCK@",
                  "@GAMEPAD_CONTROL_SOCK@", "@VOICE_SOCK@", "@TOF_STATE_SOCK@", "@TOF_FAST_SOCK@", "@TOF_CONTROL_SOCK@"):
