@@ -11,7 +11,6 @@ on:
       - 'daemons/control/**'
       - 'daemons/imu/**'
       - 'tests/**'
-      - 'tools/board/bridge_bench.cpp'
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -30,16 +29,20 @@ jobs:
       - name: Install C++ dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends ninja-build device-tree-compiler libsystemd-dev libssl-dev libminizip-dev libjson-c-dev zlib1g-dev
+          sudo apt-get install -y --no-install-recommends ninja-build libssl-dev libminizip-dev libjson-c-dev zlib1g-dev
       - name: Build the C++ service, clients and control integration
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_CXX_FLAGS="-Wall -Wextra -Wformat=2 -Werror -fsanitize=address,undefined -fno-omit-frame-pointer" \
-            -DMICRODUCK_BUILD_CAM=OFF -DMICRODUCK_BUILD_BSP=ON -DMICRODUCK_BUILD_VOICE=OFF \
+            -DMICRODUCK_BUILD_CAM=OFF -DMICRODUCK_BUILD_BSP=OFF -DMICRODUCK_BUILD_VOICE=OFF \
             -DMICRODUCK_BUILD_GAMEPAD=OFF -DMICRODUCK_BUILD_VIEW=OFF -DMICRODUCK_BUILD_TOF=OFF
-          cmake --build build -j2 --target bridge-latency bridge-test bridgectl robotd robotctl astra-test joint-test
-          g++ -std=c++17 -Wall -Wextra -Wformat=2 -Werror -Ilibs/bridge/include -Ilibs/ipc/include \
-            -fsyntax-only tools/board/bridge_bench.cpp
+          cmake --build build -j2 --target bridge-test bridgectl robotd robotctl astra-test joint-test
+      - name: Build the standalone Linux driver without a board BSP
+        run: |
+          cmake -S . -B portable -G Ninja -DMICRODUCK_BRIDGE_ONLY=ON -DCMAKE_BUILD_TYPE=Release
+          cmake --build portable -j2
+          cmake --install portable --prefix "$RUNNER_TEMP/bridge"
+          portable/libs/bridge/bridgectl --help
       - name: Verify serial framing, simulated 15-axis control and A/B boot
         env:
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1

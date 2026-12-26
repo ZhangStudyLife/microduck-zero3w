@@ -27,6 +27,19 @@ bridgectl calibration
 | 关闭电源 | `stop()` | 三路共用开关。也可执行 `bridgectl stop`。 |
 | 维护 | `status()`、`control()`、`upgrade()` | 状态含 MCU、总线和主机计数，比较一轮前后的差值。 |
 
+## 换到其他 Linux 主控板
+
+只需要 C++17、CMake、OpenSSL、zlib、minizip 和 json-c 的开发包。独立构建跳过瑞莎 BSP、运控模型、网页、音视频和 Python 工具。以下命令从仓库根目录执行。
+
+```sh
+cmake -S . -B build-bridge -DMICRODUCK_BRIDGE_ONLY=ON -DCMAKE_BUILD_TYPE=Release
+cmake --build build-bridge -j2
+sudo cmake --install build-bridge --prefix /usr/local
+sudo ldconfig
+```
+
+在新板上为服务账号授予目标串口权限。可让 `/dev/microduck-bridge` 指向实际串口，也可用 `at32-imud /dev/ttyUSB0` 显式指定。服务默认使用 `/run/microduck/imu`，由启动程序创建并赋予服务账号访问权。使用 systemd 时可参考 [服务文件](../../debian/microduck-imu.service)，按安装前缀调整可执行文件路径。保持同一块 MCU 固件和 C++ 应用接口即可。串口必须支持选定波特率，连接前检查电平和收发方向。
+
 ## 自己写应用
 
 ```cmake
@@ -66,12 +79,6 @@ if (stream.read(frame, 30ms) && frame.imu.valid() && frame.delivery_us < 20000) 
 - **时序** `begin(0)` 显式建立连续会话，固定时长可选 1–180 秒。建议每 10 ms 发一组。未列出的节点回零力矩。旧目标约 30 ms 后失效，连续模式约 500 ms 没有新组就停供电。应用意外退出时服务立即请求停机。丢回执只补读，禁止重发旧动作。
 - **延迟** `Client::timing()` 给出本次调用的派发、服务和返回耗时。`Group::roundtrip_us` 为服务写 UART 到收到回执的时间。`sent_us - accepted_us` 是 MCU 收到命令至首个目标发出的时间，按 uint32 回卷。订阅的 `delivery_us` 仅从服务收帧计到应用读取。机械响应要看后续编码器变化。
 
-## 实时性与功耗
-
-Zero 3W 的 BSP 在连续读取 IMU 或收发舵机组时临时提高整板的 CPU 最低频率至 1.104 GHz，并申请 49 µs 的 CPU 唤醒延迟上限。最高频率和内核温控保持原设置。单次查版本或状态不会启用。串口服务只向本地管道写一个通知字节，频率和设备路径写在 [BSP 程序](../../bsp/zero3w/bridge_latency.cpp) 中。辅助进程退出后由内核释放延迟请求，正常退出及 systemd 停止钩子都会核对并恢复原先的最低频率。
-
-可以在运行中执行 `systemctl status microduck-bridge-latency.service`。最后一次通知后约一秒自动退出。需要比较默认省电状态时，停止 `microduck-bridge-latency.socket`，恢复时启动同一个 socket。缺少这一组件时，串口通信和停机路径仍然可用。
-
 ## 维护与升级
 
 保持板子静止后可用 `bridgectl calibrate gyro`。多姿态标定从 `calibrate accel` 开始，每次换姿态并静止后执行 `calibrate capture`，用 `status` 核对采集状态，最后 `calibrate solve`。确认结果有效后才执行 `save-cal`。传感器异常可单独 `recover-imu`，整板软复位用 `reboot`。
@@ -89,12 +96,4 @@ bridgectl version
 
 ## 验证
 
-`bridge-wire` 检查单位、坐标和帧。`bridge-service` 用伪终端模拟 15 轴和双槽升级。实机可用 [C++ 台架工具](../../tools/board/bridge_bench.cpp)，先做只读测试。
-
-```sh
-g++ -O2 -std=c++17 tools/board/bridge_bench.cpp -lmicroduck_bridge -o bridge-bench
-./bridge-bench stream 10 > stream.csv
-./bridge-bench imu 100 30 > imu.csv
-```
-
-`bridgectl scan --power` 会短时使能电源。运动测试仅适用于总线 1 单独连接 10、11 号且舵盘悬空的台架。正弦和阶跃均先读当前位置，再围绕该点执行 ±8°，测试退出时关闭电源。
+`bridge-wire` 检查单位、坐标和帧。`bridge-service` 用伪终端模拟 15 轴、回执丢失和双槽升级。实机先读取版本与姿态。只有允许上电时才使用 `bridgectl scan --power`，该命令用零力矩寻址并在结束时断开供电。

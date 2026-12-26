@@ -71,12 +71,14 @@ void Device::set_rate(uint32_t bps) {
     t.c_cflag = CS8 | CREAD | CLOCAL | BOTHER;
     t.c_cc[VMIN] = 0;
     t.c_cc[VTIME] = 0;
+#ifdef MICRODUCK_ZERO3W
     // RK3566 UART5 sometimes selects 62.526 instead of 64 MHz on a direct 3M -> 4M change.
     if (bps == 4000000) {
         t.c_ispeed = t.c_ospeed = 921600;
         if (ioctl(fd_, TCSETS2, &t) < 0)
             fault(errno, "prepare fractional UART clock");
     }
+#endif
     t.c_ispeed = t.c_ospeed = bps;
     if (ioctl(fd_, TCSETS2, &t) < 0)
         fault(errno, "set baud");
