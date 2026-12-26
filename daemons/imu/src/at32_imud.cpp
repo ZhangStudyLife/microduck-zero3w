@@ -4,8 +4,15 @@
 
 #include <algorithm>
 #include <array>
+#include "device.hpp"
+#include <csignal>
 #include <atomic>
 #include <future>
+#include <sys/mman.h>
+#include <cstdio>
+#include <cstdlib>
+#include <system_error>
+
 #include <cerrno>
 #include <chrono>
 #include <cmath>
@@ -24,17 +31,21 @@
 #include <vector>
 
 namespace {
-using Clock = std::chrono::steady_clock;
+using namespace microduck::bridge;
+using namespace microduck::bridge::wire;
 using namespace std::chrono_literals;
 using Byte = std::uint8_t;
 
 struct Socket {
     int fd;
-    explicit Socket(int type, const char* path) {
+    explicit Socket(int type, const std::string& name) {
+        const char* path = name.c_str();
         sockaddr_un address{};
-        if (!unix_address(address, path)) throw std::runtime_error(std::strerror(errno));
+        if (!unix_address(address, path))
+            throw std::runtime_error(std::strerror(errno));
         fd = socket(AF_UNIX, type | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-        if (fd < 0) throw std::runtime_error(std::strerror(errno));
+        if (fd < 0)
+            throw std::runtime_error(std::strerror(errno));
         unlink(path); // systemd owns and protects the socket directory.
         if (bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) < 0 ||
             (type == SOCK_SEQPACKET && listen(fd, 16) < 0)) {
@@ -49,18 +60,22 @@ struct Socket {
 };
 
 void send_to_subscribers(std::vector<int>& clients, const void* data, std::size_t size) {
-    clients.erase(std::remove_if(clients.begin(), clients.end(), [&](int fd) {
-        if (send(fd, data, size, MSG_DONTWAIT | MSG_NOSIGNAL) == ssize_t(size)) return false;
-        close(fd);
-        return true;
-    }), clients.end());
+    clients.erase(std::remove_if(clients.begin(), clients.end(),
+                                 [&](int fd) {
+                                     if (send(fd, data, size, MSG_DONTWAIT | MSG_NOSIGNAL) == ssize_t(size))
+                                         return false;
+                                     close(fd);
+                                     return true;
+                                 }),
+                  clients.end());
 }
 
 void accept_subscribers(int listener, std::vector<int>& clients) {
     while (true) {
         int fd = accept4(listener, nullptr, nullptr, SOCK_NONBLOCK | SOCK_CLOEXEC);
         if (fd < 0) {
-            if (errno == EINTR) continue;
+            if (errno == EINTR)
+                continue;
             return;
         }
         if (clients.size() >= 16) {
@@ -73,12 +88,15 @@ void accept_subscribers(int listener, std::vector<int>& clients) {
     }
 }
 
-template<std::size_t N>
-void array_json(std::ostream& out, const std::array<float, N>& values) {
+template <std::size_t N> void array_json(std::ostream& out, const std::array<float, N>& values) {
     out << '[';
     for (std::size_t i = 0; i < N; ++i) {
-        if (i) out << ',';
-        if (std::isfinite(values[i])) out << values[i]; else out << "null";
+        if (i)
+            out << ',';
+        if (std::isfinite(values[i]))
+            out << values[i];
+        else
+            out << "null";
     }
     out << ']';
 }
@@ -90,396 +108,558 @@ std::string metadata(const At32ImuStatus& s, int fd) {
     out << "{\"baud\":" << s.config.baud << ",\"rate\":" << s.config.rate_hz
         << ",\"mask\":" << unsigned(s.config.mask) << ",\"flags\":" << s.flags
         << ",\"sensor_id\":" << s.sensor_id << ",\"sensor_phase\":" << s.sensor_phase
-        << ",\"sensor_error\":" << s.sensor_error
-        << ",\"cal_mode\":" << s.cal_mode << ",\"cal_state\":" << s.cal_state
-        << ",\"poses\":" << s.poses << ",\"samples\":" << s.samples
+        << ",\"sensor_error\":" << s.sensor_error << ",\"cal_mode\":" << s.cal_mode
+        << ",\"cal_state\":" << s.cal_state << ",\"poses\":" << s.poses << ",\"samples\":" << s.samples
         << ",\"stable\":" << s.stable << ",\"total_samples\":" << s.total_samples
         << ",\"cal_error\":" << s.cal_error << ",\"save_result\":" << s.save_result
-        << ",\"missed\":" << s.missed << ",\"late\":" << s.late
-        << ",\"no_data\":" << s.no_data << ",\"invalid\":" << s.invalid
-        << ",\"dma_timeouts\":" << s.dma_timeouts << ",\"dma_errors\":" << s.dma_errors
-        << ",\"overlaps\":" << s.overlaps << ",\"tx_dropped\":" << s.tx_dropped
-        << ",\"tx_errors\":" << s.tx_errors << ",\"rx_errors\":" << s.rx_errors
-        << ",\"crc_errors\":" << s.crc_errors << ",\"fit_rms\":";
-    if (std::isfinite(s.fit_rms)) out << s.fit_rms; else out << "null";
+        << ",\"missed\":" << s.missed << ",\"late\":" << s.late << ",\"no_data\":" << s.no_data
+        << ",\"invalid\":" << s.invalid << ",\"dma_timeouts\":" << s.dma_timeouts
+        << ",\"dma_errors\":" << s.dma_errors << ",\"overlaps\":" << s.overlaps
+        << ",\"tx_dropped\":" << s.tx_dropped << ",\"tx_errors\":" << s.tx_errors
+        << ",\"rx_errors\":" << s.rx_errors << ",\"crc_errors\":" << s.crc_errors << ",\"fit_rms\":";
+    if (std::isfinite(s.fit_rms))
+        out << s.fit_rms;
+    else
+        out << "null";
     out << ",\"max_norm_error\":";
-    if (std::isfinite(s.max_norm_error)) out << s.max_norm_error; else out << "null";
+    if (std::isfinite(s.max_norm_error))
+        out << s.max_norm_error;
+    else
+        out << "null";
     if (have_counters)
-        out << ",\"host_overruns\":" << serial.overrun
-            << ",\"host_frame_errors\":" << serial.frame
+        out << ",\"host_overruns\":" << serial.overrun << ",\"host_frame_errors\":" << serial.frame
             << ",\"host_buffer_overruns\":" << serial.buf_overrun;
     out << '}';
     return out.str();
 }
 
-std::string result_json(int result, bool changes_device = false) {
-    if (result == 0) return R"({"ok":true})";
-    if (result > 0) return "{\"ok\":false,\"error\":\"mcu\",\"result\":" + std::to_string(result) + "}";
-    const char* error = errno == ETIMEDOUT ? "timeout" : errno == EPROTO ? "protocol" : "serial";
-    return std::string("{\"ok\":false,\"error\":\"") + error + "\",\"uncertain\":" +
-           (changes_device ? "true}" : "false}");
+volatile std::sig_atomic_t running = 1;
+void quit(int) {
+    running = 0;
 }
 
-struct FlashResult {
-    const char* stage;
-    int result, host_errno;
-};
-
+std::string endpoint(const char* file) {
+    const auto* dir = std::getenv("RUNTIME_DIRECTORY");
+    return dir && *dir
+               ? std::string(dir) + "/" + std::string(file).substr(std::string(file).find_last_of('/') + 1)
+               : file;
+}
 class ImuService {
-public:
-    explicit ImuService(const char* device) : device_(device) {}
-    void run();
+    Device dev_;
+    Socket state_socket_{SOCK_SEQPACKET, endpoint(IMU_STATE_SOCK)};
+    Socket fast_socket_{SOCK_SEQPACKET, endpoint(IMU_FAST_SOCK)};
+    Socket control_socket_{SOCK_DGRAM, endpoint(IMU_CONTROL_SOCK)};
+    Socket bridge_socket_{SOCK_SEQPACKET, endpoint(BRIDGE_SOCK)};
+    std::vector<int> regular_, fast_, clients_;
+    int owner_ = -1;
+    Time last_frame_{}, next_scan_{}, next_query_{}, next_publish_{};
+    At32ImuState sample_{};
+    bool online_ = false;
+    std::string metadata_ = "null";
+    struct Upload {
+        const char* stage = "idle";
+        uint32_t written = 0, total = 0;
+        int result = 0, error = 0;
+    } upload_;
+    int updater_ = -1;
+    uint32_t update_seq_ = 0;
+    std::atomic<uint32_t> written_{}, total_{};
+    std::future<Identity> job_;
+    void start_upload(Package, int, uint32_t, unsigned);
+    void progress();
 
-private:
-    void on_frame(const At32ImuState& state, const Byte* wire, std::size_t size);
-    bool probe();
+    void on_frame(const Frame&, const Imu&);
+    void ensure();
     void refresh();
     void publish();
+    void dispatch(int fd, const Request& request, Response& response, int image);
     void control();
-    void observe();
-    std::string start_flash(const std::string& packet);
-    void finish_flash();
     std::string execute(const std::string& command);
+    void disconnected(int fd);
+    void failed();
 
-    const char* device_;
-    At32Imu imu_;
-    Socket state_socket_{SOCK_SEQPACKET, IMU_STATE_SOCK};
-    Socket fast_socket_{SOCK_SEQPACKET, IMU_FAST_SOCK};
-    Socket control_socket_{SOCK_DGRAM, IMU_CONTROL_SOCK};
-    std::vector<int> regular_, fast_;
-    At32ImuState sample_{};
-    At32ImuStatus status_{};
-    std::string metadata_ = "null";
-    Clock::time_point last_frame_{}, next_scan_{}, next_query_{};
-    bool online_ = false, scanning_ = false, confirmation_pending_ = false;
-    unsigned flash_total_ = 0;
-    std::atomic<unsigned> flash_written_{0};
-    FlashResult flash_result_{"idle", 0, 0};
-    // Destroy the future before any state used by its worker.
-    std::future<FlashResult> flash_job_;
+  public:
+    explicit ImuService(const char* path) : dev_(path) {
+        dev_.on_sample = [this](const Frame& f, const Imu& s) { on_frame(f, s); };
+        for (auto* v : {&regular_, &fast_, &clients_})
+            v->reserve(16);
+    }
+    void run();
 };
 
-void ImuService::on_frame(const At32ImuState& state, const Byte* wire, std::size_t size) {
-    if (scanning_ || !online_) return;
-    const auto now = Clock::now();
+void ImuService::on_frame(const Frame& frame, const Imu& v) {
+    At32ImuState state{};
+    state.seq = frame.seq();
+    state.flags = v.flags;
+    state.mask = 10;
+    state.time_us = v.time_us;
+    state.quaternion = v.quaternion;
+    for (unsigned i = 0; i < 3; i++) {
+        state.filtered[i] = v.gyro_rad_s[i] * float(360 / tau);
+        state.filtered[i + 3] = v.accel_g[i];
+    }
+    auto now = Clock::now();
     sample_ = state;
     last_frame_ = now;
-
-    if (state.mask == 0 || fast_.empty()) return;
-    // Packet: little-endian CLOCK_MONOTONIC ns, followed by the original AT32 frame.
-    const auto ns = std::uint64_t(std::chrono::duration_cast<std::chrono::nanoseconds>(
-        now.time_since_epoch()).count());
-    std::array<Byte, 8 + 265> packet;
-    for (int i = 0; i < 8; ++i) packet[i] = Byte(ns >> (8 * i));
-    std::memcpy(packet.data() + 8, wire, size);
-    send_to_subscribers(fast_, packet.data(), size + 8);
+    if (fast_.empty())
+        return;
+    std::array<Byte, 64> bytes{};
+    const auto stamp = std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
+    std::memcpy(bytes.data(), &stamp, 8);
+    std::memcpy(bytes.data() + 8, frame.raw.data(), 56);
+    send_to_subscribers(fast_, bytes.data(), bytes.size());
 }
-
-bool ImuService::probe() {
+void ImuService::ensure() {
+    if (online_)
+        return;
+    dev_.connect();
+    auto id = dev_.discover();
+    if ((id.protocol >> 16) != 1 || (id.protocol & 65535) < 3)
+        throw std::runtime_error("MDB1 protocol 1.3 required");
+    online_ = true;
+    next_query_ = Clock::now();
+}
+void ImuService::failed() {
     online_ = false;
-    scanning_ = true;
-    confirmation_pending_ = false;
-    const bool found = imu_.native_handle() < 0 ? imu_.scan(status_, device_) : imu_.rescan(status_);
-    scanning_ = false;
-    online_ = found;
     sample_ = {};
-    const auto now = Clock::now();
-    last_frame_ = found ? now : Clock::time_point{};
-    next_scan_ = now + 3s;
-    next_query_ = now + 1s;
-    metadata_ = found ? metadata(status_, imu_.native_handle()) : "null";
-    return found;
+    metadata_ = "null";
+    last_frame_ = {};
+    owner_ = -1;
+    dev_.close_port();
+    next_scan_ = Clock::now() + 500ms;
 }
-
 void ImuService::refresh() {
-    if (imu_.query(status_) == 0) metadata_ = metadata(status_, imu_.native_handle());
-    const bool calibrating = status_.cal_state >= 1 && status_.cal_state <= 4;
-    next_query_ = Clock::now() + (calibrating ? 500ms : 1000ms);
+    auto f = dev_.information(1);
+    const auto* p = f.data() + 2;
+    const auto word = [p](std::size_t i) { return u32(p + 4 * i); };
+    At32ImuStatus v{};
+    v.config = {word(1), uint16_t(word(2)), Byte(word(3))};
+    static_assert(offsetof(At32ImuStatus, max_norm_error) - offsetof(At32ImuStatus, flags) == 112);
+    std::memcpy(reinterpret_cast<uint8_t*>(&v) + offsetof(At32ImuStatus, flags), p + 16, 116);
+    metadata_ = metadata(v, dev_.fd());
+    next_query_ = Clock::now() + 1s;
 }
-
 void ImuService::publish() {
-    const auto age = last_frame_ == Clock::time_point{} ? -1 :
-        std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - last_frame_).count();
+    if (regular_.empty())
+        return;
+    auto age =
+        last_frame_ == Time{}
+            ? -1
+            : std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - last_frame_).count();
     std::ostringstream out;
-    out << "{\"online\":" << (online_ ? "true" : "false")
-        << ",\"pending\":" << (confirmation_pending_ ? "true" : "false")
-        << ",\"valid\":" << (online_ && sample_.valid() && age >= 0 && age <= 200 ? "true" : "false")
-        << ",\"age_ms\":" << age << ",\"seq\":" << sample_.seq << ",\"time_us\":" << sample_.time_us
+    out << "{\"online\":" << (online_ ? "true" : "false") << ",\"pending\":false,\"valid\":"
+        << (online_ && sample_.valid() && age >= 0 && age <= 100 ? "true" : "false") << ",\"age_ms\":" << age
+        << ",\"seq\":" << sample_.seq << ",\"time_us\":" << sample_.time_us
         << ",\"flags\":" << unsigned(sample_.flags) << ",\"mask\":" << unsigned(sample_.mask)
-        << ",\"status\":" << metadata_
-        << ",\"flash\":{\"stage\":\"" << flash_result_.stage << "\",\"written\":" << flash_written_.load()
-        << ",\"total\":" << flash_total_ << ",\"result\":" << flash_result_.result
-        << ",\"errno\":" << flash_result_.host_errno << '}';
-    if (sample_.mask & 1) { out << ",\"euler\":"; array_json(out, sample_.euler_deg); }
-    if (sample_.mask & 2) { out << ",\"quaternion\":"; array_json(out, sample_.quaternion); }
-    if (sample_.mask & 4) { out << ",\"raw\":"; array_json(out, sample_.raw); }
-    if (sample_.mask & 8) { out << ",\"filtered\":"; array_json(out, sample_.filtered); }
-    if (online_ && sample_.mask == 0) {
-        out << ",\"boot_error\":" << sample_.boot_error << ",\"sensor_phase\":" << sample_.sensor_phase
-            << ",\"sensor_error\":" << sample_.sensor_error;
+        << ",\"status\":" << metadata_ << ",\"flash\":{\"stage\":\"" << upload_.stage
+        << "\",\"written\":" << upload_.written << ",\"total\":" << upload_.total
+        << ",\"result\":" << upload_.result << ",\"errno\":" << upload_.error << "}";
+    if (sample_.mask == 10) {
+        out << ",\"quaternion\":";
+        array_json(out, sample_.quaternion);
+        out << ",\"filtered\":";
+        array_json(out, sample_.filtered);
     }
     out << '}';
-    const auto json = out.str();
-    send_to_subscribers(regular_, json.data(), json.size());
+    auto s = out.str();
+    send_to_subscribers(regular_, s.data(), s.size());
 }
-
-std::string ImuService::start_flash(const std::string& packet) {
-    At32ImuFirmware image;
-    const auto* bytes = reinterpret_cast<const Byte*>(packet.data() + 6);
-    if (!at32_package(bytes, packet.size() - 6, image)) return R"({"ok":false,"error":"package"})";
-    if (imu_.native_handle() < 0 && !imu_.open(device_, 115200)) return result_json(-1);
-
-    const unsigned preferred = status_.config.baud ? status_.config.baud : 2000000;
-    std::vector<Byte> payload(bytes + 12, bytes + 12 + image.size);
-    imu_.observe_frames(nullptr, nullptr);
+void ImuService::disconnected(int fd) {
+    if (fd == updater_)
+        updater_ = -1;
+    if (fd == owner_) {
+        owner_ = -1;
+        try {
+            dev_.stop();
+        } catch (const std::exception&) {
+            failed();
+        }
+    }
+    close(fd);
+}
+void ImuService::start_upload(Package pkg, int client, uint32_t serial, unsigned options) {
+    require(owner_ < 0 && !job_.valid() && options <= 3, "stop motors before update");
+    if (!(options & 1)) {
+        ensure();
+        auto current = dev_.hello();
+        require(current.confirmed && !current.powered(), "need idle confirmed application");
+    }
     online_ = false;
-    confirmation_pending_ = false;
-    metadata_ = "null";
     sample_ = {};
     last_frame_ = {};
-    flash_total_ = image.size;
-    flash_written_ = 0;
-    flash_result_ = {"flashing", 0, 0};
-    flash_job_ = std::async(std::launch::async, [this, image, preferred, payload = std::move(payload)] {
-        const char* stage;
-        const int rc = at32_flash(imu_, preferred, image, payload.data(), stage, [](void* context, unsigned written) {
-            static_cast<ImuService*>(context)->flash_written_ = written;
-        }, this);
-        return FlashResult{stage, rc, rc < 0 ? errno : 0};
+    metadata_ = "null";
+    written_ = total_ = 0;
+    upload_ = {"flashing", 0, 0, 0};
+    updater_ = client;
+    update_seq_ = serial;
+    publish();
+    // The update worker exclusively owns Device until get(). The socket loop
+    // remains responsive and explicitly rejects commands during maintenance.
+    dev_.on_sample = {};
+    job_ = std::async(std::launch::async, [this, pkg = std::move(pkg), options] {
+        return dev_.upgrade(pkg, options & 1, options & 2, [this](uint32_t done, uint32_t total) {
+            total_ = total;
+            written_ = done;
+        });
     });
-    return R"({"ok":true})";
 }
-
-void ImuService::finish_flash() {
-    if (flash_job_.valid() && flash_job_.wait_for(0ms) == std::future_status::ready) {
-        flash_result_ = flash_job_.get();
-        observe();
-        next_scan_ = Clock::now();
+void ImuService::progress() {
+    if (!job_.valid())
+        return;
+    const auto done = written_.load(), total = total_.load();
+    Response reply{};
+    reply.serial = update_seq_;
+    if (done != upload_.written || total != upload_.total) {
+        upload_.written = done;
+        upload_.total = total;
+        reply.progress = 1;
+        reply.written = done;
+        reply.total = total;
+        if (updater_ >= 0)
+            send(updater_, &reply, sizeof(reply), MSG_NOSIGNAL | MSG_DONTWAIT);
+        publish();
+    }
+    if (job_.wait_for(0ms) != std::future_status::ready)
+        return;
+    reply.progress = 0;
+    try {
+        reply.identity = job_.get();
+        upload_.stage = "verified";
+        online_ = true;
+        next_query_ = Clock::now();
+    } catch (const std::exception& e) {
+        const auto* error = dynamic_cast<const std::system_error*>(&e);
+        reply.error = error ? error->code().value() : EPROTO;
+        std::snprintf(reply.explanation, sizeof(reply.explanation), "%s", e.what());
+        upload_.stage = "verify";
+        upload_.result = -1;
+        upload_.error = reply.error;
+        failed();
+    }
+    dev_.on_sample = [this](const Frame& f, const Imu& s) { on_frame(f, s); };
+    if (updater_ >= 0)
+        send(updater_, &reply, sizeof(reply), MSG_NOSIGNAL | MSG_DONTWAIT);
+    updater_ = -1;
+    publish();
+}
+void ImuService::dispatch(int fd, const Request& r, Response& resp, int image) {
+    const auto arg = r.value;
+    if (job_.valid())
+        throw std::system_error(EBUSY, std::generic_category(), "upgrade in progress");
+    if (ns() > r.deadline_ns)
+        throw std::system_error(ETIMEDOUT, std::generic_category(), "expired request");
+    if (r.op == Upgrade) {
+        start_upload(read_package(image), fd, r.serial, arg);
+        return;
+    }
+    ensure();
+    if (ns() > r.deadline_ns)
+        throw std::system_error(ETIMEDOUT, std::generic_category(), "expired request");
+    switch (r.op) {
+    case Version:
+        resp.identity = dev_.version();
+        break;
+    case Read:
+        resp.report = dev_.status();
+        break;
+    case Latest:
+        resp.group.imu = dev_.latest();
+        break;
+    case Parameters:
+        resp.parameters = dev_.calibration();
+        break;
+    case Motors:
+        resp.group = dev_.motors();
+        break;
+    case Stop:
+        owner_ = -1;
+        dev_.stop();
+        break;
+    case Begin:
+        if (owner_ >= 0)
+            throw std::system_error(EBUSY, std::generic_category(), "another drive session is active");
+        dev_.begin(arg);
+        owner_ = fd;
+        break;
+    case First:
+        require(fd == owner_, "not drive owner");
+        resp.group = dev_.first();
+        break;
+    case Drive:
+        require(fd == owner_, "not drive owner");
+        require(arg <= 1, "invalid drive format");
+        resp.group = dev_.drive(r.targets.data(), r.count, arg != 0);
+        break;
+    case Baud:
+        require(owner_ < 0, "drive session active");
+        resp.identity = dev_.baud(arg);
+        next_query_ = {};
+        break;
+    case Control: {
+        const unsigned op = arg >> 8, n = arg & 255;
+        require(op == 0 || op == 1 || op == 2 || op == 4 || op == 5 || op == 6 || op == 8 || op == 9 ||
+                    op == 11,
+                "invalid operation");
+        require(owner_ < 0 || op == 0 || op == 4 || (op == 6 && !n), "drive session active");
+        require(op != 6 || !n, "use a leased begin session for zero torque");
+        if (op == 6 && !n)
+            owner_ = -1;
+        resp.report.status = dev_.control(op, n);
+        if (op == 2) {
+            failed();
+            next_scan_ = Clock::now() + 350ms;
+        } else if (op != 0)
+            next_query_ = {};
+        break;
+    }
+    default:
+        throw std::runtime_error("unknown bridge request");
     }
 }
 
 std::string ImuService::execute(const std::string& command) {
-    if (flash_job_.valid()) return R"({"ok":false,"error":"busy"})";
-    if (command.compare(0, 6, "flash ") == 0) return start_flash(command);
-    if (command == "scan") {
-        if (!probe()) return result_json(-1);
-        return "{\"ok\":true,\"status\":" + metadata_ + "}";
+    if (job_.valid() || owner_ >= 0)
+        return R"({"ok":false,"error":"busy"})";
+    ensure();
+    if (command.rfind("flash ", 0) == 0) {
+        const int fd = memfd_create("bridge-http", MFD_CLOEXEC);
+        if (fd < 0)
+            throw std::system_error(errno, std::generic_category(), "staging");
+        Package pkg;
+        try {
+            require(write(fd, command.data() + 6, command.size() - 6) == ssize_t(command.size() - 6),
+                    "staging");
+            pkg = read_package(fd);
+        } catch (const std::exception&) {
+            close(fd);
+            return R"({"ok":false,"error":"package"})";
+        }
+        close(fd);
+        start_upload(std::move(pkg), -1, 0, 0);
+        return R"({"ok":true})";
     }
-    if (!online_) return R"({"ok":false,"error":"offline"})";
-
     if (command == "firmware") {
-        At32ImuFirmware info;
-        const int rc = imu_.firmware(info);
-        if (rc) return result_json(rc);
-        return "{\"ok\":true,\"size\":" + std::to_string(info.size) + ",\"crc32\":" + std::to_string(info.crc) + "}";
+        auto v = dev_.version();
+        std::ostringstream out;
+        out << "{\"ok\":true,\"board\":\"MDB1\",\"version\":\"" << (v.firmware >> 16) << '.'
+            << ((v.firmware >> 8) & 255) << '.' << (v.firmware & 255) << "\",\"size\":" << v.size
+            << ",\"crc32\":" << v.crc32 << ",\"revision\":" << v.revision << ",\"slot\":\""
+            << (v.slot == a ? "A" : "B") << "\",\"generation\":" << v.generation
+            << ",\"confirmed\":" << (v.confirmed ? "true" : "false") << '}';
+        return out.str();
     }
-    std::istringstream in(command);
-    std::string op, extra;
-    in >> op;
     if (command == "debug") {
         refresh();
-        At32ImuDiagnostic d;
-        const int result = imu_.diagnose(d);
-        if (result != 0) return result_json(result);
+        auto f = dev_.information(8);
+        auto word = [&](std::size_t i) { return u32(f.data() + 2 + 4 * i); };
         std::ostringstream out;
-        out << "{\"ok\":true,\"status\":" << metadata_
-            << ",\"diagnostic\":{\"boot_error\":" << d.boot_error
-            << ",\"core_hz\":" << d.core_hz << ",\"drdy_edges\":" << d.drdy_edges
-            << ",\"fallback_reads\":" << d.fallback_reads << ",\"last_status\":" << d.last_status
-            << ",\"pb0_level\":" << d.pb0_level << ",\"sample_age_us\":" << d.sample_age_us
-            << ",\"config_index\":" << d.config_index << "}}";
+        out << "{\"ok\":true,\"status\":" << metadata_ << ",\"diagnostic\":{\"boot_error\":" << word(1)
+            << ",\"core_hz\":" << word(2) << ",\"drdy_edges\":" << word(6)
+            << ",\"fallback_reads\":" << word(7) << ",\"last_status\":" << word(8)
+            << ",\"pb0_level\":" << word(9) << ",\"sample_age_us\":" << word(10)
+            << ",\"config_index\":" << word(12) << "}}";
         return out.str();
     }
     if (command == "params") {
-        At32ImuCalParams p;
-        const int result = imu_.calibration(p);
-        if (result != 0) return result_json(result);
+        auto p = dev_.calibration();
         std::ostringstream out;
         out << "{\"ok\":true,\"flags\":" << p.flags << ",\"gyro_bias_dps\":";
-        array_json(out, p.gyro_bias_dps);
+        array_json(out, p.gyro_dps);
         out << ",\"accel_bias_g\":";
-        array_json(out, p.accel_bias_g);
+        array_json(out, p.accel_g);
         out << ",\"matrix\":";
         array_json(out, p.matrix);
         out << '}';
         return out.str();
     }
-    if (op == "set") {
-        unsigned baud, rate, mask;
-        if (in >> baud >> rate >> mask && !(in >> extra) && rate <= 65535 && mask >= 1 && mask <= 15) {
-            const int result = imu_.configure({baud, std::uint16_t(rate), Byte(mask)});
-            const auto reply = result_json(result, true);
-            if (result < 0) {
-                online_ = false;
-                confirmation_pending_ = true;
-                sample_ = {};
-                metadata_ = "null";
-            } else if (result == 0) {
-                // Invalidate the previous mask and pose until a frame from the new settings arrives.
-                sample_ = {};
-                refresh();
-                return "{\"ok\":true,\"status\":" + metadata_ + "}";
-            }
-            return reply;
-        }
-    }
-    if (op == "cal") {
-        unsigned action;
-        if (in >> action && !(in >> extra) && action >= 1 && action <= 5) {
-            const int result = imu_.calibrate(At32ImuCalAction(action));
-            const auto reply = result_json(result, true);
-            if (result == 0) refresh();
-            return reply;
-        }
-    }
-    if (command == "save") {
-        const int result = imu_.save();
-        const auto reply = result_json(result, true);
-        if (result == 0) {
-            sample_ = {};
-            refresh();
-        }
-        return reply;
-    }
-    return R"({"ok":false,"error":"arguments"})";
+    std::istringstream in(command);
+    std::string op, extra;
+    unsigned x, y, z;
+    in >> op;
+    if (command == "save")
+        dev_.control(8);
+    else if (op == "cal" && in >> x && !(in >> extra) && x > 0 && x <= 5) {
+        constexpr Byte actions[] = {0, 5, 1, 2, 3, 4};
+        dev_.control(5, actions[x]);
+    } else if (op == "set" && in >> x >> y >> z && !(in >> extra) && (y == 50 || y == 100) && z == 10) {
+        if (x != dev_.rate())
+            dev_.baud(x);
+        dev_.control(1, y);
+        sample_ = {};
+    } else if (command != "scan" && command != "status")
+        return R"({"ok":false,"error":"arguments"})";
+    refresh();
+    return "{\"ok\":true,\"status\":" + metadata_ + "}";
 }
-
 void ImuService::control() {
-    char request[6 + at32_package_limit];
+    char request[6 + package_limit];
     sockaddr_un peer{};
-    socklen_t peer_length = sizeof(peer);
-    const auto size = recvfrom(control_socket_.fd, request, sizeof(request), MSG_DONTWAIT | MSG_TRUNC,
-                               reinterpret_cast<sockaddr*>(&peer), &peer_length);
-    if (size <= 0 || peer_length <= offsetof(sockaddr_un, sun_path)) return;
-
-    const auto reply = size <= ssize_t(sizeof(request)) ? execute({request, std::size_t(size)}) :
-        R"({"ok":false,"error":"arguments"})";
-    sendto(control_socket_.fd, reply.data(), reply.size(), MSG_DONTWAIT | MSG_NOSIGNAL,
-           reinterpret_cast<const sockaddr*>(&peer), peer_length);
-    // Only one command that arrived during this turn may execute.
-    while (true) {
-        peer_length = sizeof(peer);
-        const auto pending = recvfrom(control_socket_.fd, request, sizeof(request), MSG_DONTWAIT,
-                                      reinterpret_cast<sockaddr*>(&peer), &peer_length);
-        if (pending < 0) break;
-        constexpr char busy[] = R"({"ok":false,"error":"busy"})";
-        sendto(control_socket_.fd, busy, sizeof(busy) - 1, MSG_DONTWAIT | MSG_NOSIGNAL,
-               reinterpret_cast<const sockaddr*>(&peer), peer_length);
+    socklen_t len = sizeof(peer);
+    auto n = recvfrom(control_socket_.fd, request, sizeof(request), MSG_DONTWAIT | MSG_TRUNC,
+                      reinterpret_cast<sockaddr*>(&peer), &len);
+    if (n <= 0 || len <= offsetof(sockaddr_un, sun_path))
+        return;
+    std::string reply = R"({"ok":false,"error":"arguments"})";
+    try {
+        if (n <= ssize_t(sizeof(request)))
+            reply = execute({request, std::size_t(n)});
+    } catch (const std::system_error&) {
+        failed();
+        reply = R"({"ok":false,"error":"offline"})";
+    } catch (const std::exception&) {
+        reply = R"({"ok":false,"error":"command rejected"})";
     }
+    sendto(control_socket_.fd, reply.data(), reply.size(), MSG_DONTWAIT | MSG_NOSIGNAL,
+           reinterpret_cast<const sockaddr*>(&peer), len);
 }
 
-void ImuService::observe() {
-    imu_.observe_frames([](void* context, const At32ImuState& state, const Byte* data, std::size_t size) {
-        static_cast<ImuService*>(context)->on_frame(state, data, size);
-    }, this);
-}
 void ImuService::run() {
-    observe();
-    auto next_cycle = Clock::now();
-    std::vector<pollfd> fds;
-    fds.reserve(36);
-    const auto idle = [&] { return online_ && regular_.empty() && fast_.empty() && !flash_job_.valid(); };
-    std::uint32_t idle_rx = 0;
-    bool have_idle_rx = false;
-    auto next_discard = Clock::time_point{};
-
-    while (true) {
-        finish_flash();
-        const bool was_idle = idle();
-        fds.assign({
-            {state_socket_.fd, POLLIN, 0}, {fast_socket_.fd, POLLIN, 0},
-            {control_socket_.fd, POLLIN, 0},
-            {fast_.empty() || flash_job_.valid() ? -1 : imu_.native_handle(), POLLIN, 0}
-        });
-        for (int fd : regular_) fds.push_back({fd, POLLIN, 0});
-        for (int fd : fast_) fds.push_back({fd, POLLIN, 0});
-        const auto deadline = was_idle && have_idle_rx ? std::min(next_cycle, next_discard) : next_cycle;
-        const auto delay = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
-        const int ready = poll(fds.data(), fds.size(), delay > 0 ? int(delay) : 0);
-        if (ready < 0) {
-            if (errno == EINTR) continue;
-            throw std::runtime_error(std::strerror(errno));
+    Time last_active = Clock::now();
+    while (running || job_.valid()) {
+        progress();
+        const bool updating = job_.valid();
+        // A serial read may end with a complete second frame after the RPC reply.
+        // No new POLLIN edge is guaranteed when those bytes are in userspace.
+        if (!updating && online_ && dev_.buffered()) {
+            try {
+                dev_.drain();
+            } catch (const std::exception&) {
+                failed();
+            }
         }
-
-        auto remove_closed = [&](std::vector<int>& clients, std::size_t start) {
-            std::size_t i = start;
-            clients.erase(std::remove_if(clients.begin(), clients.end(), [&](int fd) {
-                if (!fds[i++].revents) return false;
-                close(fd);
-                return true;
-            }), clients.end());
-        };
-        const auto fast_start = 4 + regular_.size();
-        remove_closed(regular_, 4);
-        remove_closed(fast_, fast_start);
-        if (fds[0].revents & POLLIN) accept_subscribers(state_socket_.fd, regular_);
-        if (fds[1].revents & POLLIN) accept_subscribers(fast_socket_.fd, fast_);
-        const bool resumed = was_idle && (!regular_.empty() || !fast_.empty());
-        const bool control_ready = fds[2].revents & POLLIN;
-        if (!was_idle || resumed || control_ready) have_idle_rx = false;
-        if (resumed) sample_ = {};
-        if (was_idle && (resumed || control_ready)) next_cycle = Clock::now();
-        // Clear idle UART backlog before delivering fresh poses or waiting for a control reply.
-        if (was_idle && (resumed || control_ready) && !imu_.discard_input()) {
-            imu_.close();
-            online_ = false;
-            next_scan_ = Clock::now() + 1s;
-        }
-        if (control_ready) control();
-
+        const bool listening = !regular_.empty() || !fast_.empty();
         auto now = Clock::now();
-        if (online_ && imu_.native_handle() >= 0 && (now >= next_cycle || fds[3].revents)) {
-            if (const auto received = idle() ? imu_.received_bytes() : std::nullopt; received) {
-                if (!have_idle_rx) next_discard = now;
-                if (have_idle_rx && *received != idle_rx) last_frame_ = now;
-                idle_rx = *received;
-                have_idle_rx = true;
-            } else {
-                At32ImuState ignored;
-                const bool ok = imu_.read(ignored, 0) || errno == ETIMEDOUT;
-                if (!ok || (idle() && !imu_.discard_input())) {
-                    imu_.close();
-                    online_ = false;
-                    next_scan_ = now + 1s;
+        if (updating || listening || !clients_.empty())
+            last_active = now;
+        else if (dev_.fd() >= 0 && now - last_active > 1s)
+            failed();
+        if (!updating && listening && owner_ < 0 && now >= next_scan_ && now >= next_query_) {
+            try {
+                ensure();
+                refresh();
+            } catch (const std::exception&) {
+                failed();
+            }
+        }
+        if (!regular_.empty() && now >= next_publish_) {
+            publish();
+            auto interval = online_ ? 10ms : 50ms;
+            next_publish_ += interval;
+            if (next_publish_ <= now)
+                next_publish_ = now + interval;
+        }
+        // Only the RPC list is indexed by poll. UART callbacks can remove slow subscribers.
+        std::array<pollfd, 21> fds{{{updating ? -1 : dev_.fd(), POLLIN, 0},
+                                    {state_socket_.fd, POLLIN, 0},
+                                    {fast_socket_.fd, POLLIN, 0},
+                                    {control_socket_.fd, POLLIN, 0},
+                                    {bridge_socket_.fd, POLLIN, 0}}};
+        const auto count = clients_.size();
+        for (std::size_t i = 0; i < count; i++)
+            fds[5 + i] = {clients_[i], POLLIN, 0};
+        int rc = poll(fds.data(), 5 + count,
+                      updating                             ? 25
+                      : !regular_.empty()                  ? 10
+                      : (!fast_.empty() || dev_.fd() >= 0) ? 200
+                                                           : -1);
+        if (rc < 0) {
+            if (errno == EINTR)
+                continue;
+            throw std::system_error(errno, std::generic_category(), "poll");
+        }
+        if (fds[0].revents) {
+            try {
+                if (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL))
+                    throw std::runtime_error("port lost");
+                dev_.drain();
+            } catch (const std::exception&) {
+                failed();
+            }
+        }
+        for (std::size_t pos = count; pos; --pos) {
+            const auto i = pos - 1;
+            auto fd = clients_[i];
+            auto ready = fds[i + 5].revents;
+            if (!ready)
+                continue;
+            bool alive = (ready & POLLIN) && !(ready & (POLLERR | POLLHUP | POLLNVAL));
+            if (alive) {
+                Request req{};
+                Response resp{};
+                int image = -1;
+                try {
+                    image = receive_request(fd, req);
+                } catch (const std::exception&) {
+                    alive = false;
+                }
+                if (alive) {
+                    resp.serial = req.serial;
+                    resp.received_ns = ns();
+                    try {
+                        dispatch(fd, req, resp, image);
+                    } catch (const std::exception& e) {
+                        const auto* err = dynamic_cast<const std::system_error*>(&e);
+                        resp.error = err ? err->code().value() : EPROTO;
+                        std::snprintf(resp.explanation, sizeof(resp.explanation), "%s", e.what());
+                        if (fd == owner_ && req.op == Drive) {
+                            owner_ = -1;
+                            try {
+                                dev_.stop();
+                            } catch (const std::exception&) {
+                                failed();
+                            }
+                        } else if (err && err->code().value() != EBUSY && owner_ < 0 && !job_.valid())
+                            failed();
+                    }
+                    if (image >= 0)
+                        close(image);
+                    if (req.op == Upgrade && !resp.error)
+                        continue;
+                    resp.sent_ns = ns();
+                    const auto bytes = response_size(req.op, resp);
+                    alive = send(fd, &resp, bytes, MSG_DONTWAIT | MSG_NOSIGNAL) == ssize_t(bytes);
                 }
             }
-        }
-        if (idle() && have_idle_rx && now >= next_discard) {
-            // A full 92-byte pose at 1 kHz fills N_TTY in 45 ms. Leave half the
-            // buffer for scheduling jitter so flush_to_ldisc never spins on a full queue.
-            const auto rate = std::max<unsigned>(status_.config.rate_hz, 1);
-            next_discard = now + std::min(150ms, std::chrono::milliseconds(20000 / rate));
-            if (!imu_.discard_input()) {
-                imu_.close();
-                online_ = false;
-                next_scan_ = now + 1s;
+            if (!alive) {
+                disconnected(fd);
+                clients_.erase(clients_.begin() + i);
             }
         }
-        if (online_ && now - last_frame_ > 2500ms) {
-            online_ = false;
-            sample_ = {};
-            metadata_ = "null";
+        if (fds[1].revents & POLLIN) {
+            if (!listening) {
+                sample_ = {};
+                last_frame_ = {};
+            }
+            accept_subscribers(state_socket_.fd, regular_);
+            next_publish_ = {};
         }
-        if (!flash_job_.valid() && !online_ && !confirmation_pending_ && now >= next_scan_) probe();
-        if (online_ && !regular_.empty() && now >= next_query_) refresh();
-        now = Clock::now();
-        if (now >= next_cycle) {
-            if (!regular_.empty()) publish();
-            const auto period = idle() ? 150ms : 10ms;
-            next_cycle += period;
-            if (next_cycle <= now) next_cycle = now + period;
-        }
+        if (fds[2].revents & POLLIN)
+            accept_subscribers(fast_socket_.fd, fast_);
+        if (fds[3].revents & POLLIN)
+            control();
+        if (fds[4].revents & POLLIN)
+            accept_subscribers(bridge_socket_.fd, clients_);
     }
+    for (auto fd : clients_)
+        disconnected(fd);
+    for (auto fd : regular_)
+        close(fd);
+    for (auto fd : fast_)
+        close(fd);
 }
 } // namespace
-
 int main(int argc, char** argv) {
-    if (argc > 2) { std::cerr << "usage: at32-imud [serial-device]\n"; return 2; }
+    if (argc > 2) {
+        std::cerr << "usage: at32-imud [serial-device]\n";
+        return 2;
+    }
+    std::signal(SIGINT, quit);
+    std::signal(SIGTERM, quit);
     try {
-        ImuService service(argc == 2 ? argv[1] : "/dev/ttyS3");
-        service.run();
-    } catch (const std::exception& error) {
-        std::cerr << "at32-imud: " << error.what() << '\n';
+        ImuService(argc == 2 ? argv[1] : BRIDGE_TTY).run();
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
         return 1;
     }
+    return 0;
 }

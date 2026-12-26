@@ -1,4 +1,5 @@
 #include "astra.hpp"
+#include "bridge_axes.hpp"
 #include "frame.hpp"
 #include <microduck/ipc/paths.hpp>
 #include <microduck/ipc/unix_address.hpp>
@@ -13,8 +14,6 @@
 #include <vector>
 
 extern volatile std::sig_atomic_t running;
-bool open_serial(const char*, const char*, int&, S288Bus&);
-void close_serial(int&, S288Bus&);
 
 namespace astra {
 namespace {
@@ -373,7 +372,10 @@ std::string operate(const std::string& data) {
         return {};
     }
     if (op=="reset" && f.mode==Fault) {
-        if (snapshot.relaxed!=all || bus_fault || now-snapshot.at>200ms) return "撤力未确认";
+        // Fault releases the motor lease. Reset starts a new zero-torque scan.
+        f.ack=f.relaxed=0;
+        snapshot.ack=snapshot.relaxed=0;
+        bus_fault=true;
         f.mode=Observe;
         f.reason="";
         f.axis=-1;
@@ -557,84 +559,127 @@ void imu_input(int& fd,Time now,const char* path) {
 }
 } // namespace
 
-int run(const char* tty,const char* spi,const char* runtime,int listener) {
+int run(const char* runtime,int listener) {
     const std::string dir=runtime?runtime:"/run/microduck/control";
-    const std::string imuPath=spi?IMU_FAST_SOCK:dir+"/imu.sock";
     int activation=std::getenv("LISTEN_FDS")?3:-1;
     int cmd=endpoint(dir+"/command.sock",SOCK_DGRAM);
     int state=endpoint(dir+"/state.sock",SOCK_SEQPACKET);
     if (cmd<0 || state<0) { perror("63astra IPC"); return 1; }
-    robot.load(spi!=nullptr);
+    robot.load(true);
     std::thread service(ipc,activation,cmd,state,listener);
-    S288Bus bus;
-    int owner=-1,imu=-1;
-    auto next=Clock::now(),retry=next;
-    while (running) {
-        // The fast socket holds about 22 frames on this board. Drain at 4 ms even at 1 kHz.
-        while (imu>=0 && Clock::now()+4ms<next && running) {
-            std::this_thread::sleep_for(4ms);
-            std::lock_guard<std::mutex> guard(mutex);
-            imu_input(imu,Clock::now(),imuPath.c_str());
-        }
+    int imu=-1;
+    using microduck::bridge::Client;
+    using microduck::bridge::Target;
+    std::unique_ptr<Client> link;
+    BridgeAxes axes;
+    Time started{},next_diagnostic{},policy_due{};
+    std::string owner;
+    bool ready=false;
+    auto next=Clock::now();
+    while(running){
         std::this_thread::sleep_until(next);
         std::unique_lock<std::mutex> lock(mutex);
-        next+=20ms;
-        if (robot.f.mode==Idle) {
-            if (next<=Clock::now()) next=Clock::now()+20ms;
+        auto& f=robot.f;
+        const auto now=Clock::now();
+        // Advance from the scheduled tick. Ordinary wake-up jitter must not
+        // turn two consecutive 20 ms policy updates into 10 ms and 30 ms.
+        const auto skipped=(now-next)/10ms;
+        if(skipped>0){overruns+=skipped;next+=10ms*skipped;}
+        const auto slot=next;
+        next+=10ms;
+        if(f.mode!=Idle)robot.check(now);
+        if(owner!=robot.session||robot.session.empty()||f.mode==Fault){
+            // Closing the owning socket cancels the lease even during the 3.2 s scan.
+            if(link){link.reset();ready=false;f.ack=f.relaxed=0;}
+            owner=robot.session;
+        }
+        if(robot.session.empty()||f.mode==Fault||f.mode==Idle){
+            if(imu>=0){close(imu);imu=-1;f.imu.stable=0;}
+            if(f.mode!=Idle){robot.complete();snapshot=f;}
             continue;
         }
-        if (owner<0 && Clock::now()>=retry) {
-            bus_fault=!open_serial(tty,spi,owner,bus);
-            retry=Clock::now()+500ms;
-        }
-        imu_input(imu,Clock::now(),imuPath.c_str());
-        auto& f=robot.f;
-        robot.tick(Clock::now());
-        f.ack=f.relaxed=0;
-        for (unsigned i=0;i<14 && owner>=0 && running;++i) {
-            if (i && i%4==0) imu_input(imu,Clock::now(),imuPath.c_str());
-            auto& m=motors[i];
-            const auto now=Clock::now();
-            const auto c=robot.command(i,now);
-            const bool relaxed=!f.powered();
-            S288State feedback;
-            m.last_mode=1;
-            if (!relaxed) ++m.foc_sent;
-            // Keep 1 ms per remaining axis plus 1 ms for publishing, with an 800 us floor.
-            const auto spare=duration_cast<microseconds>(next-now-milliseconds(14-i));
-            const auto budget=std::min(2500us,std::max(800us,spare));
-            bool ok=bus.exchange(i,c,!m.joint.feedback.timeout,feedback,budget);
-            int err=errno;
-            if (ok) robot.feedback(i,feedback,Clock::now(),relaxed);
-            else {
-                ++m.failures;
-                ++m.misses;
-                if (m.misses>=8) {
-                    m.offline=true;
-                    if (f.active()) robot.stop("连续丢帧",i);
-                }
-                if (f.mode==Sampling && m.misses>=5) robot.stop("连续丢帧",i);
-                if (err!=ETIMEDOUT && err!=EPROTO && err!=EINTR) {
-                    bus_fault=true;
-                    if (f.active() || f.mode==Sampling) robot.stop("总线异常",i);
-                    close_serial(owner,bus);
-                    retry=Clock::now()+500ms;
+        imu_input(imu,now,IMU_FAST_SOCK);
+        try{
+            if(!link){
+                auto pending=std::make_unique<Client>();
+                bus_fault=true;
+                snapshot.ack=snapshot.relaxed=f.ack=f.relaxed=0;
+                // Do not hold the control mutex across discovery or UART resynchronization.
+                lock.unlock();
+                pending->start(0);
+                lock.lock();
+                if(!running||owner!=robot.session||robot.session.empty()||f.mode==Fault)continue;
+                link=std::move(pending);
+                started=Clock::now();
+            }
+            if(!ready){
+                f.at=Clock::now();snapshot=f;
+                if(now-started>5s)throw std::runtime_error("motor scan timeout");
+                if(now-started<3s)continue;
+                auto group=link->first();
+                if(!group.powered||!group.count)continue;
+                axes.discover(group);
+                ready=true;bus_fault=false;
+                policy_due=slot;next_diagnostic=now;
+            }
+            // The policy and its filter history are 50 Hz. Replace the motor group at 100 Hz.
+            const bool policy_tick=slot>=policy_due;
+            if(policy_tick){
+                do{policy_due+=20ms;}while(policy_due<=slot);
+                robot.tick(now);
+            }
+            if(f.mode==Fault){link.reset();ready=false;f.ack=f.relaxed=0;f.at=Clock::now();snapshot=f;continue;}
+            f.ack=f.relaxed=0;
+            std::array<Target,14> targets{};
+            if(f.powered()){
+                for(unsigned i=0;i<targets.size();i++){
+                    const auto cmd=robot.command(i,Clock::now());
+                    if(!f.powered())break;
+                    targets[i]=axes.target(i,cmd);
                 }
             }
-        }
-        robot.complete();
-        snapshot=f;
-        ++rounds;
-        if (Clock::now()>=next) {
-            ++overruns;
-            do { next+=20ms; } while (next<=Clock::now());
+            const bool relaxed=!f.powered();
+            if(!running)break;
+            const auto group=link->drive(targets.data(),relaxed?0:targets.size(),false);
+            const auto received=Clock::now();
+            // The fast feedback carries angle and speed. Read the detailed pages
+            // separately for temperature, warning and torque, never for position.
+            if(received>=next_diagnostic){
+                axes.update_diagnostics(link->motors());
+                next_diagnostic=received+100ms;
+            }
+            for(unsigned i=0;i<targets.size();i++){
+                auto& motor=motors[i];
+                S288State state{};
+                motor.last_mode=1;
+                if(!relaxed)++motor.foc_sent;
+                if(axes.feedback(i,group,state)){
+                    robot.feedback(i,state,received,relaxed);
+                }else{
+                    ++motor.failures;
+                    if(++motor.misses>=8)motor.offline=true;
+                    if(f.active()||f.mode==Sampling)robot.stop("缺少本轮关节反馈",i);
+                }
+            }
+            // The 100 Hz publication can contain newer IMU data even
+            // in the half-cycle between two policy updates.
+            f.at=Clock::now();
+            if(policy_tick)robot.complete();
+            snapshot=f;
+            ++rounds;
+        }catch(const std::exception& e){
+            if(!lock.owns_lock())lock.lock();
+            link.reset();ready=false;bus_fault=true;
+            if(owner==robot.session&&!owner.empty()){
+                robot.stop("MCU 总线中断，请检查后重新连接");
+                f.ack=f.relaxed=0;
+                f.at=Clock::now();
+                snapshot=f;
+            }
+            std::fprintf(stderr,"MDB1: %s\n",e.what());
         }
     }
-    if (owner>=0) for (unsigned i=0;i<14;++i) {
-        S288State feedback;
-        bus.exchange(i,S288Command{1},true,feedback,1ms);
-    }
-    close_serial(owner,bus);
+    link.reset();
     service.join();
     if (imu>=0) close(imu);
     close(cmd);

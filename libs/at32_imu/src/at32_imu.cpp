@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <asm/termbits.h>
 #include <cerrno>
+#include <cstdlib>
 #include <chrono>
 #include <cstring>
 #include <fcntl.h>
@@ -72,7 +73,12 @@ struct At32Imu::Reply {
 
 bool At32Imu::open(const char* device, unsigned baud) {
     close();
-    fd_ = ::open(device, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+    char tty[4096];
+    if (!device || !realpath(device,tty) || std::strncmp(tty,"/dev/pts/",9)) {
+        errno=ENODEV;
+        return false;
+    }
+    fd_ = ::open(tty, O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
     if (fd_ < 0) return false;
     if (flock(fd_, LOCK_EX | LOCK_NB) < 0 || !set_baud(baud)) {
         close();

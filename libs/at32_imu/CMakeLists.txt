@@ -1,4 +1,10 @@
 microduck_library(microduck_imu imu src/at32_imu.cpp)
 target_link_libraries(microduck_imu PRIVATE Threads::Threads)
-microduck_cli(at32-imuctl src/at32_imu.cpp AT32_IMU_CLI Threads::Threads)
+# Historical packets remain useful in PTY regression. No direct UART tool is installed.
+if(BUILD_TESTING AND MICRODUCK_BUILD_TOOLS)
+    add_executable(at32-imuctl src/at32_imu.cpp)
+    target_compile_definitions(at32-imuctl PRIVATE AT32_IMU_CLI)
+    target_include_directories(at32-imuctl PRIVATE include)
+    target_link_libraries(at32-imuctl PRIVATE Threads::Threads)
+endif()
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})

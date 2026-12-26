@@ -1,0 +1,16 @@
+# shellcheck shell=bash
+_bridgectl() {
+    local cur=${COMP_WORDS[COMP_CWORD]} words=""
+    case "$COMP_CWORD:${COMP_WORDS[1]}" in
+        1:*) words="version status sample motors calibration stop baud rate gap tilt calibrate save-cal recover-imu reboot scan upgrade" ;;
+        2:baud) words="115200 460800 921600 1000000 2000000 3000000 4000000 6000000" ;;
+        2:rate) words="50 100" ;;
+        2:tilt) words="0 1" ;;
+        2:calibrate) words="gyro accel capture solve cancel" ;;
+        2:scan) words="--power" ;;
+        2:upgrade) mapfile -t COMPREPLY < <(compgen -f -- "$cur"); return ;;
+        3:upgrade) words="--apply" ;;
+    esac
+    mapfile -t COMPREPLY < <(compgen -W "$words" -- "$cur")
+}
+complete -F _bridgectl bridgectl

@@ -1,0 +1,2 @@
+# Zero 3W UART5 M1, header pins 32 / 33. The daemon owns the serial port.
+SUBSYSTEM=="tty", KERNEL=="ttyS5", KERNELS=="fe690000.serial", GROUP="microduck", MODE="0660", SYMLINK+="microduck-bridge"

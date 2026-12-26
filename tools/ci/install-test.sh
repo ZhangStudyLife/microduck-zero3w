@@ -21,6 +21,7 @@ tar --numeric-owner --xattrs --xattrs-include='*' --acls -xJpf "$rootfs" -C "$wo
 install -d "$work/root/etc/apt/keyrings"
 gpg --batch --export > "$work/root/etc/apt/keyrings/microduck.gpg"
 echo 'deb [signed-by=/etc/apt/keyrings/microduck.gpg] copy:/mnt/microduck-debs ./' > "$work/root/etc/apt/sources.list.d/microduck.list"
+install -m 0644 tests/bridge_peer.py "$work/root/var/tmp/bridge_peer.py"
 install -m 0644 tests/imu_ota.py "$work/root/var/tmp/imu_ota.py"
 install -m 0644 tools/ci/daemon-test.py "$work/root/var/tmp/microduck-daemon-test.py"
 systemd-nspawn -q --console=pipe --register=no -D "$work/root" --bind="$work/repo:/mnt/microduck-debs" \
@@ -42,9 +43,11 @@ assert config['asr_primary'] == 'doubao-2.0', config['asr_primary']
 assert not config.get('asr_secondary'), config.get('asr_secondary')
 VOICE_DEFAULT
 test "$(systemctl --root=/ get-default)" = multi-user.target
-overlay=/boot/dtbo/rk3568-uart3-m0.dtbo
+overlay=/boot/dtbo/rk3568-uart5-m1.dtbo
 custom=/boot/dtbo/microduck-audio.dtbo
 test -f "$overlay"
+grep -Fq "$overlay" /boot/extlinux/extlinux.conf
+test -f /lib/udev/rules.d/72-microduck-bridge.rules
 tof_overlay=/boot/dtbo/tof-spi3-cs0.dtbo
 test -f "$tof_overlay"
 grep -Fq "$tof_overlay" /boot/extlinux/extlinux.conf
@@ -103,6 +106,13 @@ lib=/usr/lib/aarch64-linux-gnu
 upstream=${new%%[~+]*}
 grep -Fx "set(PACKAGE_VERSION \"$upstream\")" "$lib/cmake/MicroDuck/MicroDuckConfigVersion.cmake"
 test -f "$lib/libmicroduck_imu.so.$upstream"
+test -f "$lib/libmicroduck_bridge.so.$upstream"
+test -x /usr/bin/bridgectl
+test ! -e /usr/bin/s288ctl
+test ! -e /usr/bin/at32-imuctl
+test ! -e /boot/dtbo/s288-spi1-tx.dtbo
+robotctl --help | grep -Fq "joint status"
+bridgectl --help | grep -Fq "upgrade FILE.ota.zip"
 test -z "$(dpkg --audit)"
 for name in cam imu gamepad voice view control tof; do
     unit=$(dpkg-query -L "microduck-$name" | grep "/microduck-$name.service$")
@@ -125,7 +135,7 @@ microduck-asr-model cpu-zipformer-small | grep -Fq 'cpu-zipformer-small: verifie
 test -f /usr/share/microduck/models/voice/sherpa_zhen/encoder-epoch-13-avg-2-chunk-16-left-64.int8.onnx
 test ! -e /usr/share/microduck/models/voice/sherpa_en
 for cmd in gamepadctl camctl tofctl fridayctl robotctl microduck-selftest microduck-asr-model \
-    s288ctl at32-imuctl micctl speakerctl doubao-asrctl asrctl; do
+    bridgectl micctl speakerctl doubao-asrctl asrctl; do
     comp=/usr/share/bash-completion/completions/$cmd
     test -f "$comp"
     test ! -x "$comp"
@@ -154,9 +164,11 @@ bash -c '
     check_comp microduck-selftest --offline microduck-selftest --o
     check_comp microduck-asr-model cpu-paraformer microduck-asr-model cpu-p
     check_comp microduck-asr-model --mirror microduck-asr-model --m
-    check_comp at32-imuctl firmware at32-imuctl firm
-    check_comp at32-imuctl flash at32-imuctl fla
-    check_comp at32-imuctl euler at32-imuctl set data = eu
+    check_comp bridgectl version bridgectl ver
+    check_comp bridgectl upgrade bridgectl up
+    check_comp bridgectl gyro bridgectl calibrate gy
+    check_comp bridgectl 100 bridgectl rate 1
+    check_comp bridgectl --apply bridgectl upgrade demo.ota.zip --a
 '
 test -r /etc/microduck/secrets.env.example
 test -r /etc/microduck/gamepad.conf.example

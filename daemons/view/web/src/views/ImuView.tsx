@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import { GlassButton, GlassButtonGroup, GlassButtonGroupItem } from '@/components/liquid-glass'
-import { Checkbox } from '@/components/liquid-glass/controls/Checkbox'
 import { FieldSelect } from '@/components/FormField'
 import { formatFixed, formatSigned, MCU_ERRORS, postCommand, useModuleStream, type NoticeState } from '@/lib/api'
 import { CheckIcon, ResetIcon, SaveIcon, ScanIcon, UploadIcon } from '@/lib/icons'
@@ -54,10 +53,12 @@ interface ImuPacket {
 }
 
 const CAL_STATES = ['空闲', '等待姿态', '等待稳定', '采样中', '求解中', '校准完成', '校准失败']
-const BAUD_OPTIONS = [1000000, 2000000, 3000000, 6000000].map((v) => ({ value: String(v), label: String(v) }))
-const RATE_OPTIONS = [10, 25, 50, 100, 200, 250, 500, 1000].map((v) => ({ value: String(v), label: `${v} Hz` }))
+const BAUD_OPTIONS = [115200, 460800, 921600, 1000000, 2000000, 3000000, 4000000, 6000000].map((v) => ({ value: String(v), label: String(v) }))
+const RATE_OPTIONS = [50, 100].map((v) => ({ value: String(v), label: `${v} Hz` }))
 
-const validFlashFile = (file: File | null) => Boolean(file && file.size > 12 && file.size <= 57356)
+type FirmwareInfo = { size: number; crc32: number; version?: string; revision?: number; slot?: string; confirmed?: boolean }
+
+const validFlashFile = (file: File | null) => Boolean(file && file.name.toLowerCase().endsWith('.ota.zip') && file.size > 12 && file.size <= 140 * 1024)
 
 type ImuViewProps = {
   active: boolean
@@ -69,9 +70,8 @@ export function ImuView({ active, theme, onLinkStatus }: ImuViewProps) {
   const ready = usePageReady()
   const [packet, setPacket] = useState<ImuPacket>({ online: false })
   const [busy, setBusy] = useState(false)
-  const [baud, setBaud] = useState('2000000')
-  const [rate, setRate] = useState('200')
-  const [mask, setMask] = useState(1)
+  const [baud, setBaud] = useState('3000000')
+  const [rate, setRate] = useState('100')
   const [configDirty, setConfigDirty] = useState(false)
 
   const [configNotice, setConfigNotice] = useState<NoticeState>({ text: '', error: false })
@@ -79,7 +79,7 @@ export function ImuView({ active, theme, onLinkStatus }: ImuViewProps) {
   const [flashNotice, setFlashNotice] = useState<NoticeState>({ text: '', error: false })
   const [debugText, setDebugText] = useState('')
   const [calParamsText, setCalParamsText] = useState('')
-  const [firmwareInfo, setFirmwareInfo] = useState<{ size: number; crc32: number } | null>(null)
+  const [firmwareInfo, setFirmwareInfo] = useState<FirmwareInfo | null>(null)
   const [flashFile, setFlashFile] = useState<File | null>(null)
   const [draggingFile, setDraggingFile] = useState(false)
 
@@ -141,7 +141,6 @@ export function ImuView({ active, theme, onLinkStatus }: ImuViewProps) {
     if (force || (!configDirtyRef.current && key !== configKeyRef.current)) {
       setBaud(String(status.baud))
       setRate(String(status.rate))
-      setMask(status.mask)
       configKeyRef.current = key
       configDirtyRef.current = false
       setConfigDirty(false)
@@ -240,7 +239,7 @@ export function ImuView({ active, theme, onLinkStatus }: ImuViewProps) {
     setFlashFile(file)
     if (file) {
       const ok = validFlashFile(file)
-      setFlashNotice({ text: ok ? '' : '升级包大小无效', error: !ok })
+      setFlashNotice({ text: ok ? '' : '请使用不超过 140 KiB 的 .ota.zip 固件包', error: !ok })
     }
   }
 
@@ -253,13 +252,9 @@ export function ImuView({ active, theme, onLinkStatus }: ImuViewProps) {
 
   const handleConfigSubmit = async (e: FormEvent) => {
     e.preventDefault()
-    if (!mask) {
-      setConfigNotice({ text: '至少选择一组数据', error: true })
-      return
-    }
     const res = await runImuCmd<{ status?: ImuStatus }>(
       'set',
-      { mask, baud: Number(baud), rate: Number(rate) },
+      { mask: 10, baud: Number(baud), rate: Number(rate) },
       setConfigNotice,
       '已应用',
     )
@@ -269,11 +264,11 @@ export function ImuView({ active, theme, onLinkStatus }: ImuViewProps) {
   const handleFlashSubmit = async (e: FormEvent) => {
     e.preventDefault()
     if (!flashFile) {
-      setFlashNotice({ text: '请先选择 .imu 升级包', error: true })
+      setFlashNotice({ text: '请先选择 .ota.zip 升级包', error: true })
       return
     }
     if (!validFlashFile(flashFile)) {
-      setFlashNotice({ text: '升级包大小无效', error: true })
+      setFlashNotice({ text: '请使用不超过 140 KiB 的 .ota.zip 固件包', error: true })
       return
     }
     setFirmwareInfo(null)
@@ -298,7 +293,6 @@ export function ImuView({ active, theme, onLinkStatus }: ImuViewProps) {
   else if (!packet.valid) poseNote = '姿态无效'
   else if (!q) poseNote = '未启用姿态输出'
 
-  const hasRaw = Boolean(fresh && packet.raw)
   const hasFiltered = Boolean(fresh && packet.filtered)
 
   const calMode = s?.cal_mode ?? 0
@@ -411,19 +405,6 @@ export function ImuView({ active, theme, onLinkStatus }: ImuViewProps) {
                       <span className="mono text-rose-500">{grp.cols[0]}</span>
                       <span className="mono text-emerald-500">{grp.cols[1]}</span>
                       <span className="mono text-sky-500">{grp.cols[2]}</span>
-                    </div>
-                    <div
-                      id={`raw-${grp.prefix}-row`}
-                      className={`grid grid-cols-[40px_repeat(3,minmax(0,1fr))] items-baseline border-b border-[var(--line-subtle)] py-2 ${
-                        hasRaw ? 'text-[var(--text)]' : 'text-[var(--dim)]'
-                      }`}
-                    >
-                      <span className="text-[var(--muted)]">原始</span>
-                      {[0, 1, 2].map((i) => (
-                        <span key={i} id={`raw-${grp.offset + i}`} className="mono truncate text-right">
-                          {formatSigned(hasRaw ? packet.raw?.[grp.offset + i] : undefined, 3)}
-                        </span>
-                      ))}
                     </div>
                     <div
                       id={`filtered-${grp.prefix}-row`}
@@ -550,30 +531,9 @@ export function ImuView({ active, theme, onLinkStatus }: ImuViewProps) {
                 </div>
               </div>
 
-              <div role="group" aria-label="数据组" className="grid grid-cols-2 gap-2.5">
-                {[
-                  { bit: 1, label: '欧拉角' },
-                  { bit: 2, label: '四元数' },
-                  { bit: 4, label: '原始六轴' },
-                  { bit: 8, label: '滤波六轴' },
-                ].map((item) => (
-                  <div
-                    key={item.bit}
-                    className="rounded-xl border border-[var(--line)] bg-[var(--field-bg)] px-3 py-2"
-                  >
-                    <Checkbox
-                      checked={Boolean(mask & item.bit)}
-                      onChange={(checked) => {
-                        setMask((prev) => (checked ? prev | item.bit : prev & ~item.bit))
-                        setConfigDirty(true)
-                      }}
-                      label={item.label}
-                      size="sm"
-                      theme={theme}
-                    />
-                  </div>
-                ))}
-              </div>
+              <p className="text-xs text-[var(--muted)]">
+                固定上报四元数和滤波六轴。调整上报频率不影响板端约 1 kHz 解算。舵机控制需至少 1 Mbps。
+              </p>
 
               <div className="flex items-center gap-2.5">
                 <GlassButton
@@ -720,19 +680,24 @@ export function ImuView({ active, theme, onLinkStatus }: ImuViewProps) {
                 data-imu="firmware"
                 disabled={busy || flashing || !packet.online}
                 onClick={async () => {
-                  const res = await runImuCmd<{ size: number; crc32: number }>(
+                  const res = await runImuCmd<FirmwareInfo>(
                     'firmware',
                     {},
                     setFlashNotice,
                     '已读取运行固件',
                   )
-                  if (res) setFirmwareInfo({ size: res.size, crc32: res.crc32 })
+                  if (res) setFirmwareInfo(res)
                 }}
               >
                 查询
               </GlassButton>
             </div>
             <form id="flash-form" onSubmit={handleFlashSubmit} className="space-y-3.5 p-5">
+              {firmwareInfo?.version && (
+                <p className="mono text-xs">
+                  MDB1 v{firmwareInfo.version} · {firmwareInfo.slot} 槽 · {firmwareInfo.revision?.toString(16).padStart(8, '0')} · {firmwareInfo.confirmed ? '已确认' : '试启动'}
+                </p>
+              )}
               <dl
                 id="firmware-id"
                 aria-label="当前运行固件"
@@ -743,13 +708,13 @@ export function ImuView({ active, theme, onLinkStatus }: ImuViewProps) {
                 <div className="px-3 py-2.5">
                   <dt className="text-[11px] text-[var(--muted)]">镜像大小</dt>
                   <dd id="firmware-size" className="mono mt-0.5 text-xs font-semibold text-[var(--text)]">
-                    {firmwareInfo ? `${firmwareInfo.size} B` : '—'}
+                    {firmwareInfo?.size ? `${firmwareInfo.size} B` : '—'}
                   </dd>
                 </div>
                 <div className="px-3 py-2.5">
                   <dt className="text-[11px] text-[var(--muted)]">CRC32</dt>
                   <dd id="firmware-crc" className="mono mt-0.5 text-xs font-semibold text-[var(--text)]">
-                    {firmwareInfo ? firmwareInfo.crc32.toString(16).padStart(8, '0') : '—'}
+                    {firmwareInfo?.size ? firmwareInfo.crc32.toString(16).padStart(8, '0') : '—'}
                   </dd>
                 </div>
               </dl>
@@ -776,7 +741,7 @@ export function ImuView({ active, theme, onLinkStatus }: ImuViewProps) {
                   ref={fileInputRef}
                   type="file"
                   id="flash-file"
-                  accept=".imu"
+                  accept=".zip"
                   className="sr-only"
                   onClick={() => {
                     if (fileInputRef.current) fileInputRef.current.value = ''
@@ -788,12 +753,12 @@ export function ImuView({ active, theme, onLinkStatus }: ImuViewProps) {
                 </span>
                 <span className="grid min-w-0 flex-1 gap-0.5">
                   <strong id="flash-file-name" className="truncate text-xs font-semibold text-[var(--text)]">
-                    {flashFile ? flashFile.name : '选择 .imu 固件包'}
+                    {flashFile ? flashFile.name : '选择 .ota.zip 固件包'}
                   </strong>
                   <small id="flash-file-meta" className="mono truncate text-[11px] text-[var(--muted)]">
                     {flashFile
                       ? `${flashFile.size} B${flashReady ? '' : ' · 大小无效'}`
-                      : '点击或拖拽至此 · ≤ 56 KB'}
+                      : '点击或拖拽至此 · ≤ 140 KiB'}
                   </small>
                 </span>
                 <span

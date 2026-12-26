@@ -21,7 +21,7 @@ import tty
 from urllib.error import HTTPError
 from urllib.request import ProxyHandler, Request, build_opener
 
-from imu_ota import BootPeer, TARGET, TCGETS2
+from bridge_peer import BridgePeer, TCGETS2, frame, pose
 
 BASE = "http://127.0.0.1:8080"
 local_http = build_opener(ProxyHandler({}))
@@ -99,15 +99,6 @@ def check_camera(tmp):
     print("camctl status, set, save, invalid setting, missing sensor and slow subscriber passed", flush=True)
 
 
-def frame(kind, seq, payload):
-    body = struct.pack("<BBI", kind, len(payload), seq) + payload
-    return b"\xa5\x5a" + body + struct.pack("<H", binascii.crc_hqx(body, 0xffff))
-
-
-def pose(seq):
-    return frame(1, seq, struct.pack("<IBB3f", seq * 1000, 1, 1, 1.5, -2, 3))
-
-
 class SerialPeer:
     """A PTY running the IMU application and serial loader."""
     def __init__(self, path):
@@ -115,7 +106,8 @@ class SerialPeer:
         tty.setraw(self.slave)
         path.unlink(missing_ok=True)
         path.symlink_to(os.ttyname(self.slave))
-        self.boot = BootPeer(bytes(range(256)) * 224, "normal")
+        self.boot = BridgePeer()
+        self.boot.rate = 1000  # stress the subscriber independently of nominal 50/100 Hz
         self.boot.app_baud = 2000000
         self.installing = threading.Event()
         self.slow_finish = True
@@ -136,16 +128,10 @@ class SerialPeer:
                 kind, payload = request[2], request[8:-2]
                 assert request == frame(kind, seq, payload)
                 baud, = struct.unpack_from("=I", fcntl.ioctl(self.slave, TCGETS2, bytes(44)), 36)
-                if not self.boot.loader and kind == 0x10 and payload == b"\x01":
-                    if baud != self.boot.app_baud:
-                        continue
-                    status = struct.pack("<4I", 1, baud, 1000, 1) + bytes(116)
-                    reply = frame(0x11, seq, b"\x01\x00" + status)
-                else:
-                    if self.slow_finish and self.boot.loader and kind == 0x20 and payload == b"\x04":
-                        self.installing.set()
-                        time.sleep(3)
-                    reply = self.boot.reply(kind, seq, payload, baud)
+                if self.slow_finish and self.boot.loader and kind == 0x20 and payload == b"\x04":
+                    self.installing.set()
+                    time.sleep(1.2)  # final ACK lost, the reset and identity must still be verified
+                reply = self.boot.reply(kind, seq, payload, baud)
                 if reply:
                     os.write(self.master, reply)
 
@@ -185,7 +171,8 @@ def check_imu(peer):
             while select.select([regular], [], [], 0)[0]:
                 state = json.loads(regular.recv(4096))
                 if state["valid"]:
-                    assert state["euler"] == [1.5, -2, 3] and 0 < state["seq"] <= seq
+                    assert state["filtered"] == [1.5, -2, 3, 0, 0, 1] and 0 < state["seq"] <= seq
+                    assert state["quaternion"] == [1, 0, 0, 0] and state["mask"] == 10
                     snapshots.append(state["seq"])
             time.sleep(max(0, begin + seq / 1000 - time.monotonic()))
         elapsed = time.monotonic() - begin
@@ -239,6 +226,8 @@ def imu_post(action, body=b"{}", mime="application/json", origin=BASE, expected=
         response = err
     with response:
         assert response.status == expected, (action, response.status, response.read())
+        if response.status == 413:
+            return {}  # libevent rejects oversized requests before JSON handling
         return json.load(response)
 
 
@@ -246,11 +235,13 @@ def check_flash(peer):
     running = imu_post("firmware")
     assert (running["size"], running["crc32"]) == peer.boot.active
     image = peer.boot.image
-    package = struct.pack("<III", TARGET, len(image), peer.boot.crc) + image
+    package = peer.boot.package
+    assert len(package) > 2 * 56 * 1024
     mime = "application/octet-stream"
     imu_post("flash", package, mime, origin="http://other.invalid", expected=403)
     imu_post("flash", package, expected=415)
-    imu_post("flash", bytes(57357), mime, expected=400)
+    imu_post("flash", bytes(140 * 1024 + 1), mime, expected=413)
+    imu_post("flash", bytes(12), mime, expected=400)
     assert imu_post("flash", bytes(len(package)), mime, expected=422)["error"] == "package"
     with local_http.open(BASE + "/api/events?module=imu", timeout=2) as events:
         event_until(events, lambda s: s["online"])
@@ -272,6 +263,7 @@ def check_flash(peer):
         event_until(events, lambda s: s.get("valid") and s["seq"] == 451)
     running = imu_post("firmware")
     assert (running["size"], running["crc32"]) == (len(image), peer.boot.crc)
+    assert running["slot"] == "B" and running["confirmed"] and running["generation"] == 4
 
     peer.slow_finish = False
     peer.boot.scenario = "wrong-running-crc"

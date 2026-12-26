@@ -1,13 +1,11 @@
-usr/bin/s288ctl
-usr/bin/at32-imuctl
+usr/bin/bridgectl
+usr/share/bash-completion/completions/bridgectl
 usr/bin/micctl
 usr/bin/speakerctl
 usr/bin/doubao-asrctl
 usr/bin/asrctl
 usr/bin/microduck-selftest
 usr/bin/microduck-asr-model
-usr/share/bash-completion/completions/s288ctl
-usr/share/bash-completion/completions/at32-imuctl
 usr/share/bash-completion/completions/micctl
 usr/share/bash-completion/completions/speakerctl
 usr/share/bash-completion/completions/doubao-asrctl

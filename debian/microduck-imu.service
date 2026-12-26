@@ -1,6 +1,6 @@
 [Unit]
-Description=MicroDuck AT32 IMU
-After=dev-ttyS3.device
+Description=MicroDuck MCU bridge and IMU
+After=dev-ttyS5.device
 
 [Service]
 User=microduck

@@ -3,7 +3,7 @@ Section: misc
 Priority: optional
 Maintainer: ZhangStudyLife <174326754+ZhangStudyLife@users.noreply.github.com>
 Build-Depends: debhelper-compat (= 13), cmake, pkg-config, device-tree-compiler,
- librockchip-mpp-dev, libevent-dev, libjson-c-dev, libssl-dev, libsrtp2-dev,
+ librockchip-mpp-dev, libevent-dev, libjson-c-dev, libssl-dev, libminizip-dev, libsrtp2-dev,
  libsystemd-dev, libevdev-dev, zlib1g-dev, microduck-speech-runtime-dev,
  python3:native <!nocheck>, openssl <!nocheck>
 Standards-Version: 4.6.2
@@ -79,6 +79,6 @@ Description: Complete MicroDuck runtime for Radxa Zero 3W
 
 Package: microduck-control
 Architecture: arm64
-Depends: ${misc:Depends}, ${shlibs:Depends}, microduck-bsp-zero3w (= ${binary:Version}), python3
+Depends: ${misc:Depends}, ${shlibs:Depends}, microduck-bsp-zero3w (= ${binary:Version}), microduck-imu (= ${binary:Version})
 Description: S288 joint control service and command-line client
- Owns the motor bus when the administrator starts microduck-control.service.
+ Uses grouped MDB1 commands over microduck-imu after explicit activation.

@@ -232,5 +232,5 @@ struct Guard {
         return tilted!=Time{} && now-tilted>=200ms;
     }
 };
-int run(const char* tty,const char* spi,const char* runtime,int listener);
+int run(const char* runtime,int listener);
 }

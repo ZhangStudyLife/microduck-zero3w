@@ -82,9 +82,9 @@ public:
     At32Imu(const At32Imu&) = delete;
     At32Imu& operator=(const At32Imu&) = delete;
 
-    bool open(const char* device = "/dev/ttyS3", unsigned baud = 2000000);
+    bool open(const char* device, unsigned baud = 2000000);
     // Opens the port at the speed confirmed by a status reply.
-    bool scan(At32ImuStatus& status, const char* device = "/dev/ttyS3");
+    bool scan(At32ImuStatus& status, const char* device);
     // Probe an already open port without releasing its exclusive lock.
     bool rescan(At32ImuStatus& status);
     int native_handle() const { return fd_; }

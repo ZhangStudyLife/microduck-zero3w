@@ -48,14 +48,15 @@ bool open_serial(const char* path, const char* spi, int& owner, S288Bus& bus) {
     owner=fd;return true;
 }
 int main(int argc,char** argv) {
-    bool astra_mode=argc>=3 && std::string(argv[1])=="--astra";
-    if(astra_mode){--argc;++argv;}
-    if(argc==2) {
+    const bool astra_mode=argc==3 && std::string(argv[1])=="--astra" && std::string(argv[2])=="--bridge";
+    if(!astra_mode) {
         char actual[4096];
-        if (!realpath(argv[1],actual) || std::string(actual).rfind("/dev/pts/",0)!=0) return 1;
+        // The single-tty path is reserved for the existing PTY regression fixture.
+        if (argc!=2 || !realpath(argv[1],actual) || std::string(actual).rfind("/dev/pts/",0)!=0) {
+            std::fprintf(stderr,"usage: robotd --astra --bridge\n");
+            return 1;
+        }
     }
-    if(argc==3 && !astra_mode){puts("SPI requires --astra");return 1;}
-    if(argc!=2 && argc!=3){puts("usage: robotd RX_TTY [TX_SPI]");return 1;}
     for(unsigned id=0;id<15;++id)motors[id].joint.feedback.id=id;
     config_ok=joint::load(config_path,configs);
     if(!config_ok)std::fprintf(stderr,"invalid joints.conf: arm/move disabled\n");
@@ -69,13 +70,13 @@ int main(int argc,char** argv) {
     unlink(path.c_str());
     if(bind(listener,reinterpret_cast<sockaddr*>(&address),sizeof(address))<0 || listen(listener,8)<0){perror("IPC listen");return 1;}
     std::signal(SIGINT,stop);std::signal(SIGTERM,stop);
-    if(astra_mode) return astra::run(argv[1],argc==3?argv[2]:nullptr,runtime,listener);
+    if(astra_mode) return astra::run(runtime,listener);
     std::thread ipc(serve,listener);
     S288Bus bus;int owner=-1;auto retry=Clock::now(),next=retry;
     puts("robotd ready: 15 IDs / 50Hz; persistent enable intent; startup disabled");fflush(stdout);
     while(running) {
         if(owner<0 && Clock::now()>=retry) {
-            bool opened=open_serial(argv[1], argc == 3 ? argv[2] : nullptr, owner, bus);retry=Clock::now()+500ms;
+            bool opened=open_serial(argv[1], nullptr, owner, bus);retry=Clock::now()+500ms;
             std::lock_guard<std::mutex> guard(mutex);bus_fault=!opened;
             if(opened) {
                 for(auto& m:motors){m.joint.disconnect();m.misses=0;m.offline=false;}

@@ -1,4 +1,4 @@
-#include <microduck/at32_imu.hpp>
+#include <microduck/bridge.hpp>
 #include <microduck/ipc/paths.hpp>
 #include <microduck/ipc/unix_address.hpp>
 #include <microduck/tof.hpp>
@@ -461,11 +461,12 @@ std::string encode(std::string_view module, std::string_view action, json_object
         if (action == "firmware" || action == "debug" || action == "params" || action == "scan") return std::string(action);
         if (action == "set") {
             const int baud = integer(body, "baud"), rate = integer(body, "rate"), mask = integer(body, "mask");
-            constexpr int rates[] = {10, 25, 50, 100, 200, 250, 500, 1000};
+            constexpr int rates[] = {50, 100};
             bool valid_rate = false;
             for (const int option : rates) valid_rate |= rate == option;
-            if ((baud == 1000000 || baud == 2000000 || baud == 3000000 || baud == 6000000) &&
-                valid_rate && mask >= 1 && mask <= 15) {
+            if ((baud == 115200 || baud == 460800 || baud == 921600 || baud == 1000000 ||
+                 baud == 2000000 || baud == 3000000 || baud == 4000000 || baud == 6000000) &&
+                valid_rate && mask == 10) {
                 return "set " + std::to_string(baud) + " " + std::to_string(rate) + " " + std::to_string(mask);
             }
         }
@@ -1054,7 +1055,7 @@ private:
                 return respond(req, 415, R"({"ok":false,"error":"arguments"})");
             auto* input = evhttp_request_get_input_buffer(req);
             const auto size = evbuffer_get_length(input);
-            if (size <= 12 || size > at32_package_limit)
+            if (size <= 12 || size > microduck::bridge::package_limit)
                 return respond(req, 400, R"({"ok":false,"error":"package"})");
             std::string packet("flash ");
             packet.resize(6 + size);
@@ -1156,7 +1157,7 @@ int main() {
     }
     App app(base);
     evhttp_set_max_headers_size(http, 8192);
-    evhttp_set_max_body_size(http, 65536);
+    evhttp_set_max_body_size(http, microduck::bridge::package_limit);
     evhttp_set_timeout(http, 10);
     evhttp_set_gencb(http, [](evhttp_request* req, void* arg) {
         static_cast<App*>(arg)->route(req);

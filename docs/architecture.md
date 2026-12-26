@@ -9,12 +9,12 @@
 | 服务 | 干什么用 | Socket（位于 `/run/microduck/`） |
 | --- | --- | --- |
 | `microduck-cam` | IMX219 采集与 MPP 硬件编码 | `cam/state.sock`、`control.sock`、`warm.sock`、`stream.sock` |
-| `microduck-imu` | 读取和配置 AT32 串口 IMU | `imu/state.sock`、`state-1khz.sock`、`control.sock` |
+| `microduck-imu` | 独占 UART5，管理 MDB1 控制、姿态、升级 | `imu/bridge.sock`、`imu/state.sock`、`state-1khz.sock`、`control.sock` |
 | `microduck-tof` | VL53L8CX 测距、热插拔与配置 | `tof/state.sock`、`state-fast.sock`、`control.sock` |
 | `microduck-gamepad` | 读蓝牙手柄输入、发振动 | `gamepad/state.sock`、`state-1khz.sock`、`control.sock` |
 | `microduck-voice` | 本地语音唤醒 + 云端/离线识别 | `voice/fridayd.sock` |
 | `microduck-view` | 8080 端口网页调试台，汇总上面几个服务 | 监听 TCP `8080` |
-| `microduck-control` | 63astra 标定、S288 总线和 ONNX 步行控制（默认关闭） | `control/control.sock`、`control/state.sock`、`control/command.sock`。首次连接用 `/run/microduck-astra.sock` |
+| `microduck-control` | 63astra 标定、MCU 关节控制和 ONNX 策略（默认关闭） | `control/control.sock`、`control/state.sock`、`control/command.sock`。首次连接用 `/run/microduck-astra.sock` |
 
 公共 C++ 头文件都在 `libs/*/include/microduck/`，所有 socket 和配置路径统一定义在 `libs/ipc/include/microduck/ipc/paths.hpp`。
 
@@ -36,7 +36,7 @@
 
 除了装服务之外，`microduck-bsp-zero3w` 还会顺手把板子环境配好：
 
-- 启用所需的设备树 overlay（包括摄像头、NPU、串口、音频和 S288 SPI 发送）并配置串口。`tof-spi3-cs0.dtbo` 提供 `/dev/spidev3.0`，安装后重启生效。
+- 启用所需的设备树 overlay（包括摄像头、NPU、UART5 M1、音频和 ToF）并配置串口。`tof-spi3-cs0.dtbo` 提供 `/dev/spidev3.0`，安装后重启生效。
 - 开启 30 秒硬件看门狗，把 journal 日志改成重启保留（硬盘限 200 MiB，内存限 64 MiB）。
 - 关闭 AIC8800 的 Wi-Fi 省电和蓝牙 Sniff 模式，避免断连卡死。
 
@@ -47,7 +47,7 @@
 | 包名 | 包含内容 |
 | --- | --- |
 | `microduck-bsp-zero3w` | 设备树 overlay、硬件脚本、udev、系统用户和基础配置 |
-| `libmicroduck0` / `libmicroduck-dev` | S288、IMU、ToF、音频、语音的共享库和 C++ 开发头文件 |
+| `libmicroduck0` / `libmicroduck-dev` | [MDB1](../libs/bridge/README.md)、S288、IMU、ToF、音频、语音的共享库和 C++ 开发头文件 |
 | `microduck-tools` | 底层命令行工具、板端自检 `microduck-selftest`、离线模型安装器 `microduck-asr-model` |
 | `microduck-cam` / `imu` / `gamepad` / `voice` / `view` / `control` | 对应的守护进程、systemd 服务和配套控制命令（`camctl`、`gamepadctl`、`fridayctl`、`robotctl`） |
 | `microduck-tof` | `tofd`、`tofctl`、systemd 服务与默认配置 |

@@ -4,7 +4,9 @@ MicroDuck 在 **Radxa Zero 3W**（RK3566，Debian 12 Bookworm arm64）上的板�
 
 ## 安装与升级
 
-在 Zero 3W 官方 Debian 12 系统上执行这一行即可安装整套软件：
+使用 V1 桥板时先看 [C++ 驱动与接线](libs/bridge/README.md)。本分支的 `bridgectl`、`microduck-imu`、`microduck-control`、SDK 和 BSP 需要配套构建。已发布的旧 APT 软件源尚未包含这些改动。
+
+以下命令在 Zero 3W 官方 Debian 12 系统安装 APT 稳定版。
 
 ```sh
 sudo sh -c 'install -d -m 0755 /etc/apt/keyrings && curl -fsSL https://zhangstudylife.github.io/microduck-zero3w/microduck.gpg -o /etc/apt/keyrings/microduck.gpg && echo "deb [signed-by=/etc/apt/keyrings/microduck.gpg] https://zhangstudylife.github.io/microduck-zero3w/ ./" > /etc/apt/sources.list.d/microduck.list && apt update && apt install -y microduck-zero3w-full'
@@ -37,12 +39,12 @@ sudo sh -c 'install -d -m 0755 /etc/apt/keyrings && curl -fsSL https://zhangstud
 | 服务 | 作用 | 默认开机自启 | 文档 |
 | --- | --- | :---: | --- |
 | `microduck-cam` | IMX219 摄像头采集与硬件编码 | 是 | [摄像头](daemons/cam/README.md) |
-| `microduck-imu` | AT32 串口 IMU 遥测与校准 | 是 | [网页与 IMU 接口](daemons/view/README.md) |
+| `microduck-imu` | MCU 桥、IMU、三路舵机和升级 | 是 | [网页与 IMU 接口](daemons/view/README.md) |
 | `microduck-tof` | VL53L8CX SPI 8×8 / 4×4 测距与热插拔 | 是 | [`tofctl` 与接线说明](daemons/tof/README.md) |
 | `microduck-gamepad` | 蓝牙手柄读取与振动 | 是 | [蓝牙手柄](daemons/gamepad/README.md) |
 | `microduck-voice` | 本地语音唤醒与识别 | 是 | [语音服务](daemons/voice/README.md) |
 | `microduck-view` | 8080 端口网页调试台 | 是 | [网页调试台](daemons/view/README.md) |
-| `microduck-control` | S288 舵机总线与关节控制 | 否（手动启用） | [舵机控制](daemons/control/README.md) |
+| `microduck-control` | 通过 MCU 发送 S288 关节控制组 | 否（手动启用） | [舵机控制](daemons/control/README.md) |
 
 ## 更多文档
 
@@ -54,21 +56,8 @@ sudo sh -c 'install -d -m 0755 /etc/apt/keyrings && curl -fsSL https://zhangstud
 - [Wi-Fi / 蓝牙重启稳定性测试](tools/radio-audit/README.md)
 - [语音运行库打包](packaging/speech-runtime/README.md) · [rsdk 无桌面镜像制作](image/rsdk/README.md)
 
-## S288 C++ 库速览
+## V1 桥板与 C++ 接口
 
-如果要在自己的 C++ 程序里直接读写 S288 电机，装 `libmicroduck-dev`，在 CMake 里链接 `microduck::s288`，头文件为 `<microduck/s288.hpp>`：
+[嘉立创 EDA 硬件](https://github.com/ZhangStudyLife/Microduck_bridge_V1/tree/jlc-production-20261221) · [GCC 固件和 OTA](https://github.com/ZhangStudyLife/Microduck_bridge_mcucode) · [C++ SDK、接线和联调](libs/bridge/README.md)
 
-```cpp
-#include <microduck/s288.hpp>
-
-S288Bus bus;
-if (bus.open()) { // 默认 /dev/ttyS4 收、/dev/spidev1.0 发
-    S288State state{};
-    // 模式 0=锁定，1=FOC；这里发一次零力矩 FOC 并读反馈
-    if (bus.exchange(0, S288Command{1}, false, state, std::chrono::milliseconds(25))) {
-        // state.output_degrees 是独立输出编码器角度，其余 rotor_* 为转子端数据
-    }
-}
-```
-
-驱动只负责单次收发，不做自动重试、重连或回零，`close()` 也不会主动给电机发命令；出错返回 `false`，原因看 `errno`，`state` 保持不变。
+Zero 3W 通过 UART5 M1 与 AT32F402 桥板通信。`microduck-imu` 持有串口，姿态、舵机和 OTA 共用它。`bridgectl version` 检查连接，`bridgectl sample` 读取姿态，`bridgectl stop` 关闭舵机供电。其他程序链接 `microduck::bridge`。

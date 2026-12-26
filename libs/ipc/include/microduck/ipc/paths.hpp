@@ -1,6 +1,7 @@
 #pragma once
 
 inline constexpr char CONTROL_START_SOCK[] = "/run/microduck-astra.sock";
+inline constexpr char CONTROL_CLI_SOCK[] = "/run/microduck/control/control.sock";
 inline constexpr char CONTROL_STATE_SOCK[] = "/run/microduck/control/state.sock";
 inline constexpr char CONTROL_CMD_SOCK[] = "/run/microduck/control/command.sock";
 inline constexpr char CONTROL_PROFILE[] = "/etc/microduck/63astra.conf";
@@ -15,6 +16,8 @@ inline constexpr char CAM_STATE_SOCK[] = "/run/microduck/cam/state.sock";
 inline constexpr char CAM_CONTROL_SOCK[] = "/run/microduck/cam/control.sock";
 inline constexpr char CAM_STREAM_SOCK[] = "/run/microduck/cam/stream.sock";
 inline constexpr char CAM_WARM_SOCK[] = "/run/microduck/cam/warm.sock";
+inline constexpr char BRIDGE_SOCK[] = "/run/microduck/imu/bridge.sock";
+inline constexpr char BRIDGE_TTY[] = "/dev/microduck-bridge";
 inline constexpr char IMU_STATE_SOCK[] = "/run/microduck/imu/state.sock";
 inline constexpr char IMU_FAST_SOCK[] = "/run/microduck/imu/state-1khz.sock";
 inline constexpr char IMU_CONTROL_SOCK[] = "/run/microduck/imu/control.sock";
