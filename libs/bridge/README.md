@@ -66,6 +66,12 @@ if (stream.read(frame, 30ms) && frame.imu.valid() && frame.delivery_us < 20000) 
 - **时序** `begin(0)` 显式建立连续会话，固定时长可选 1–180 秒。建议每 10 ms 发一组。未列出的节点回零力矩。旧目标约 30 ms 后失效，连续模式约 500 ms 没有新组就停供电。应用意外退出时服务立即请求停机。丢回执只补读，禁止重发旧动作。
 - **延迟** `Client::timing()` 给出本次调用的派发、服务和返回耗时。`Group::roundtrip_us` 为服务写 UART 到收到回执的时间。`sent_us - accepted_us` 是 MCU 收到命令至首个目标发出的时间，按 uint32 回卷。订阅的 `delivery_us` 仅从服务收帧计到应用读取。机械响应要看后续编码器变化。
 
+## 实时性与功耗
+
+Zero 3W 的 BSP 在连续读取 IMU 或收发舵机组时临时提高整板的 CPU 最低频率至 1.104 GHz，并申请 49 µs 的 CPU 唤醒延迟上限。最高频率和内核温控保持原设置。单次查版本或状态不会启用。串口服务只向本地管道写一个通知字节，频率和设备路径写在 [BSP 程序](../../bsp/zero3w/bridge_latency.cpp) 中。辅助进程退出后由内核释放延迟请求，正常退出及 systemd 停止钩子都会核对并恢复原先的最低频率。
+
+可以在运行中执行 `systemctl status microduck-bridge-latency.service`。最后一次通知后约一秒自动退出。需要比较默认省电状态时，停止 `microduck-bridge-latency.socket`，恢复时启动同一个 socket。缺少这一组件时，串口通信和停机路径仍然可用。
+
 ## 维护与升级
 
 保持板子静止后可用 `bridgectl calibrate gyro`。多姿态标定从 `calibrate accel` 开始，每次换姿态并静止后执行 `calibrate capture`，用 `status` 核对采集状态，最后 `calibrate solve`。确认结果有效后才执行 `save-cal`。传感器异常可单独 `recover-imu`，整板软复位用 `reboot`。

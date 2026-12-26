@@ -143,6 +143,8 @@ def main():
               lambda: mode in ("enabled", "enabled-runtime") and command("systemctl", "is-active", control) == "active")
         path = Path("@CONTROL_CLI_SOCK@")
         check(str(path), path.is_socket)
+    if Path("/lib/systemd/system/microduck-bridge-latency.socket").exists():
+        check("@BRIDGE_ACTIVITY_FIFO@", Path("@BRIDGE_ACTIVITY_FIFO@").is_fifo)
     if Path("/lib/systemd/system/microduck-control.socket").exists():
         check("@CONTROL_START_SOCK@", Path("@CONTROL_START_SOCK@").is_socket)
     if Path("@CONTROL_CLI_SOCK@").is_socket():

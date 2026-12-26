@@ -74,7 +74,7 @@ add_subdirectory(libs/speech)
 # Use the same socket and model paths in the installed Python tools.
 set(paths_header "${PROJECT_SOURCE_DIR}/libs/ipc/include/microduck/ipc/paths.hpp")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${paths_header}")
-file(STRINGS "${paths_header}" path_defs REGEX "char ([A-Z_]+_SOCK|ASR_MODELS_DIR|GAMEPAD_CONFIG|TOF_CONFIG)")
+file(STRINGS "${paths_header}" path_defs REGEX "char ([A-Z_]+_SOCK|BRIDGE_ACTIVITY_FIFO|ASR_MODELS_DIR|GAMEPAD_CONFIG|TOF_CONFIG)")
 foreach(def IN LISTS path_defs)
     if(def MATCHES "char ([A-Z_]+)\\[\\] = \"([^\"]+)\"")
         set(${CMAKE_MATCH_1} "${CMAKE_MATCH_2}")

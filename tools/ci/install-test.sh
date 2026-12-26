@@ -48,6 +48,8 @@ custom=/boot/dtbo/microduck-audio.dtbo
 test -f "$overlay"
 grep -Fq "$overlay" /boot/extlinux/extlinux.conf
 test -f /lib/udev/rules.d/72-microduck-bridge.rules
+test -x /usr/libexec/microduck/bsp/bridge-latency
+grep -Fxq ListenFIFO=/run/microduck-bridge-activity /lib/systemd/system/microduck-bridge-latency.socket
 tof_overlay=/boot/dtbo/tof-spi3-cs0.dtbo
 test -f "$tof_overlay"
 grep -Fq "$tof_overlay" /boot/extlinux/extlinux.conf

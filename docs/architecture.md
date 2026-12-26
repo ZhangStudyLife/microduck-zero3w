@@ -16,6 +16,8 @@
 | `microduck-view` | 8080 端口网页调试台，汇总上面几个服务 | 监听 TCP `8080` |
 | `microduck-control` | 63astra 标定、MCU 关节控制和 ONNX 策略（默认关闭） | `control/control.sock`、`control/state.sock`、`control/command.sock`。首次连接用 `/run/microduck-astra.sock` |
 
+MCU 的按需调频由 Zero 3W BSP 提供。`microduck-bridge-latency.socket` 持有通知管道，`microduck-bridge-latency.service` 只在持续收发时运行。[调度与功耗说明](../libs/bridge/README.md#实时性与功耗)
+
 公共 C++ 头文件都在 `libs/*/include/microduck/`，所有 socket 和配置路径统一定义在 `libs/ipc/include/microduck/ipc/paths.hpp`。
 
 ## 板子上的关键路径

@@ -6,6 +6,8 @@ on:
       - '.github/workflows/bridge.yml'
       - 'CMakeLists.txt'
       - 'libs/**'
+      - 'bsp/zero3w/**'
+      - 'debian/microduck-imu.service'
       - 'daemons/control/**'
       - 'daemons/imu/**'
       - 'tests/**'
@@ -28,14 +30,14 @@ jobs:
       - name: Install C++ dependencies
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends ninja-build libssl-dev libminizip-dev libjson-c-dev zlib1g-dev
+          sudo apt-get install -y --no-install-recommends ninja-build device-tree-compiler libsystemd-dev libssl-dev libminizip-dev libjson-c-dev zlib1g-dev
       - name: Build the C++ service, clients and control integration
         run: |
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug \
             -DCMAKE_CXX_FLAGS="-Wall -Wextra -Wformat=2 -Werror -fsanitize=address,undefined -fno-omit-frame-pointer" \
-            -DMICRODUCK_BUILD_CAM=OFF -DMICRODUCK_BUILD_BSP=OFF -DMICRODUCK_BUILD_VOICE=OFF \
+            -DMICRODUCK_BUILD_CAM=OFF -DMICRODUCK_BUILD_BSP=ON -DMICRODUCK_BUILD_VOICE=OFF \
             -DMICRODUCK_BUILD_GAMEPAD=OFF -DMICRODUCK_BUILD_VIEW=OFF -DMICRODUCK_BUILD_TOF=OFF
-          cmake --build build -j2 --target bridge-test bridgectl robotd robotctl astra-test joint-test
+          cmake --build build -j2 --target bridge-latency bridge-test bridgectl robotd robotctl astra-test joint-test
           g++ -std=c++17 -Wall -Wextra -Wformat=2 -Werror -Ilibs/bridge/include -Ilibs/ipc/include \
             -fsyntax-only tools/board/bridge_bench.cpp
       - name: Verify serial framing, simulated 15-axis control and A/B boot

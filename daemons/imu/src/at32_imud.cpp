@@ -20,6 +20,7 @@
 #include <cstring>
 #include <iostream>
 #include <linux/serial.h>
+#include <fcntl.h>
 #include <poll.h>
 #include <sstream>
 #include <stdexcept>
@@ -146,6 +147,9 @@ std::string endpoint(const char* file) {
 }
 class ImuService {
     Device dev_;
+    const bool board_uart_;
+    Time last_input_{}, next_notice_{};
+    void activity(bool motor);
     Socket state_socket_{SOCK_SEQPACKET, endpoint(IMU_STATE_SOCK)};
     Socket fast_socket_{SOCK_SEQPACKET, endpoint(IMU_FAST_SOCK)};
     Socket control_socket_{SOCK_DGRAM, endpoint(IMU_CONTROL_SOCK)};
@@ -179,13 +183,32 @@ class ImuService {
     void failed();
 
   public:
-    explicit ImuService(const char* path) : dev_(path) {
+    explicit ImuService(const char* path) : dev_(path), board_uart_(std::strcmp(path, BRIDGE_TTY) == 0) {
         dev_.on_sample = [this](const Frame& f, const Imu& s) { on_frame(f, s); };
         for (auto* v : {&regular_, &fast_, &clients_})
             v->reserve(16);
     }
     void run();
 };
+
+// Send at most four one-byte notices per second. Neither a missing BSP
+// nor a full pipe can block a motor command. A single read leaves the CPU idle.
+void ImuService::activity(bool motor) {
+    if (!board_uart_)
+        return;
+    const auto now = Clock::now();
+    const bool busy = motor || now - last_input_ <= 40ms;
+    last_input_ = now;
+    if (!busy || now < next_notice_)
+        return;
+    next_notice_ = now + 250ms;
+    const int fd = open(BRIDGE_ACTIVITY_FIFO, O_WRONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
+        return;
+    const auto sent = write(fd, "1", 1);
+    (void)sent;
+    close(fd);
+}
 
 void ImuService::on_frame(const Frame& frame, const Imu& v) {
     At32ImuState state{};
@@ -203,6 +226,7 @@ void ImuService::on_frame(const Frame& frame, const Imu& v) {
     last_frame_ = now;
     if (fast_.empty())
         return;
+    activity(false);
     std::array<Byte, 64> bytes{};
     const auto stamp = std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count();
     std::memcpy(bytes.data(), &stamp, 8);
@@ -364,6 +388,7 @@ void ImuService::dispatch(int fd, const Request& r, Response& resp, int image) {
         break;
     case Latest:
         resp.group.imu = dev_.latest();
+        activity(false);
         break;
     case Parameters:
         resp.parameters = dev_.calibration();
@@ -384,11 +409,13 @@ void ImuService::dispatch(int fd, const Request& r, Response& resp, int image) {
     case First:
         require(fd == owner_, "not drive owner");
         resp.group = dev_.first();
+        activity(true);
         break;
     case Drive:
         require(fd == owner_, "not drive owner");
         require(arg <= 1, "invalid drive format");
         resp.group = dev_.drive(r.targets.data(), r.count, arg != 0);
+        activity(true);
         break;
     case Baud:
         require(owner_ < 0, "drive session active");
@@ -653,6 +680,7 @@ int main(int argc, char** argv) {
         std::cerr << "usage: at32-imud [serial-device]\n";
         return 2;
     }
+    std::signal(SIGPIPE, SIG_IGN);
     std::signal(SIGINT, quit);
     std::signal(SIGTERM, quit);
     try {

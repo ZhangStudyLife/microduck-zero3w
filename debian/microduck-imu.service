@@ -1,6 +1,7 @@
 [Unit]
 Description=MicroDuck MCU bridge and IMU
-After=dev-ttyS5.device
+Wants=microduck-bridge-latency.socket
+After=dev-ttyS5.device microduck-bridge-latency.socket
 
 [Service]
 User=microduck

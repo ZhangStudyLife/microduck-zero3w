@@ -1,0 +1,10 @@
+[Unit]
+Description=MicroDuck bridge activity notification
+PartOf=microduck-imu.service
+
+[Socket]
+ListenFIFO=/run/microduck-bridge-activity
+SocketUser=microduck
+SocketGroup=microduck
+SocketMode=0600
+RemoveOnStop=yes
