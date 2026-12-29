@@ -1,1 +1,2 @@
+# shellcheck shell=bash
 complete -W "joints joint calibrate --help" robotctl
