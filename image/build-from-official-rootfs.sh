@@ -64,9 +64,7 @@ for deb in "$debs"/*.deb; do
     test "$(dpkg-query --admindir="$work/root/var/lib/dpkg" -W -f='${db:Status-Status} ${Version}' "$name")" = "installed $version"
 done
 for service in cam gamepad imu voice view; do systemctl --root="$work/root" is-enabled "microduck-$service.service"; done
-test "$(systemctl --root="$work/root" is-enabled microduck-control.service)" = disabled
-test -x root/usr/libexec/microduck/robotd
-cmp root/var/lib/microduck/control/joints.conf "$here/../daemons/control/joints.conf"
+cmp root/var/lib/microduck/control/joints.conf "$here/../tools/calibration/joints.conf"
 umount root
 losetup -d "$loop"
 loop=

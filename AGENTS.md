@@ -10,7 +10,7 @@
 | `daemons/gamepad/` | 蓝牙手柄输入、状态发布与振动控制 |
 | `daemons/voice/` | 本地语音唤醒、云端和离线语音识别 |
 | `daemons/view/` | 8080 端口的网页调试台，汇总服务状态并转发控制请求 |
-| `daemons/control/` | S288 舵机总线调度、关节标定与位置控制，默认禁用 |
+| `tools/calibration/` | S288 机械标定，不提供运动控制服务 |
 
 | 公共库目录 | 职责 |
 | --- | --- |
@@ -39,9 +39,9 @@
 
 - 目标板为 Radxa Zero 3W（RK3566，1 GB RAM，无风扇被动散热）。语音唤醒和 ASR 推理默认保持 `--threads 1`。`daemons/voice/BENCHMARK_REPORT.md` 记录了双线程反而更慢、SoC 升至 82 ℃ 并接近降频线。增加常驻内存或线程数前必须取得板端基准数据。
 - 端侧 HIL 门禁要求 SoC 峰值不超过 78 ℃，在 1 GB RAM 预算内保留至少 180 MB 可用内存，语音 WAV 负样本零误触。正式基线使用相同负载和 WAV 样本，并采样 `--resource-seconds 60`。
-- `microduck-control.service` 必须通过 `daemons/control/50-microduck-control.preset` 保持默认 `disabled`，绝不能开机自动接管 S288 舵机总线。
+- 标定仅由本地命令显式执行，禁止开机自动接管 S288 舵机总线。
 - 在板端运行 `at32-imuctl` 直接访问 IMU 串口前，先运行 `sudo systemctl stop microduck-imu`，确保串口独占。
-- 新增 Unix socket 和配置路径统一登记在 `libs/ipc/include/microduck/ipc/paths.hpp`，新增 socket 同步接入 `tools/board/selftest.py`。`daemons/control` 可通过 `RUNTIME_DIRECTORY` 覆盖运行目录供宿主测试。
+- 新增 Unix socket 和配置路径统一登记在 `libs/ipc/include/microduck/ipc/paths.hpp`，新增 socket 同步接入 `tools/board/selftest.py`。
 - 外部二进制、模型和镜像必须在锁文件中锁定，并验证 SHA256 或 SHA512。禁止无哈希裸下载。
 - 禁止用删测试、放宽断言阈值或全局关闭 lint 规则来通过验证。交付时附实际运行的命令、退出码和关键输出。
 

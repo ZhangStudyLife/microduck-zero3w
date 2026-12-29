@@ -51,8 +51,7 @@ class ArchitectureCheckTests(unittest.TestCase):
 
     def test_catches_missing_systemd_hardening(self):
         unit = "debian/microduck-cam.service"
-        self.copy(unit, "debian/microduck-cam.install", "daemons/cam/CMakeLists.txt",
-                  "daemons/control/50-microduck-control.preset")
+        self.copy(unit, "debian/microduck-cam.install", "daemons/cam/CMakeLists.txt")
         path = self.root / unit
         source = path.read_text(encoding="utf-8")
         path.write_text(source.replace("NoNewPrivileges=yes\n", ""), encoding="utf-8")
@@ -111,7 +110,7 @@ document.getElementById("template-id");
         self.assert_rule_fails(arch.check_frontend, r"scene\.js:\d+: unregistered API route /api/unknown/scene")
 
     def test_catches_orphan_completion(self):
-        self.copy("CMakeLists.txt", arch.INSTALL_TEST)
+        self.copy("CMakeLists.txt", "tools/calibration/CMakeLists.txt", arch.INSTALL_TEST)
         for path in (ROOT / "daemons").glob("*/CMakeLists.txt"):
             self.copy(path.relative_to(ROOT))
         for path in (ROOT / "libs").glob("*/CMakeLists.txt"):

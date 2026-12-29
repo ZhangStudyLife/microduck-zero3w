@@ -1,5 +1,3 @@
-usr/libexec/microduck/robotd
 usr/bin/robotctl
-usr/share/bash-completion/completions/robotctl
 usr/share/microduck/control/joints.conf
-usr/lib/systemd/system-preset/50-microduck-control.preset
+usr/share/bash-completion/completions/robotctl
