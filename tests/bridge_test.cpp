@@ -1,5 +1,4 @@
 #include "wire.hpp"
-#include "bridge_axes.hpp"
 #include <cassert>
 #include <cmath>
 #include <iostream>
@@ -69,29 +68,7 @@ void unit() {
     assert(j.mode == 1 && j.shell_c == 44 && j.voltage == 11.5);
     motor[14] ^= 1;
     rejects([&] { raw_joint(motor); });
-    astra::BridgeAxes axes;
-    Group g;
-    g.count = 2;
-    g.powered = true;
-    g.joints[0].axis = {1, 10};
-    g.joints[1].axis = {2, 10};
-    rejects([&] { axes.discover(g); });
-    g.joints[1].axis = {2, 11};
-    axes.discover(g);
-    g.joints[0].q = .81;
-    g.joints[0].flags = 1;
-    g.joints[0].voltage = 12.;
-    axes.update_diagnostics(g);
-    auto cmd = axes.target(10, {1, .04 / gear_ratio, 2 * gear_ratio, .81 * gear_ratio,
-                                .98 / (gear_ratio * gear_ratio), .025 / (gear_ratio * gear_ratio)});
-    encode_target(bytes, cmd);
-    assert(!std::memcmp(bytes, expected, sizeof(bytes)));
-    S288State actual{};
-    assert(axes.feedback(10, g, actual) && std::abs(actual.rotor_position - .81 * gear_ratio) < 1e-6);
-    g.joints[0].flags = 0;
-    assert(!axes.feedback(10, g, actual));
-    rejects([&] { axes.target(0, {1}); });
-    std::cout << "MDB1 framing, 112 bit flips, SI units, mounting and policy mapping OK\n";
+    std::cout << "MDB1 framing, 112 bit flips, SI units, mounting OK\n";
 }
 void integration(const char* socket, const char* path) {
     Client c(socket), other(socket);

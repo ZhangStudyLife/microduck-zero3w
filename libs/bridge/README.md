@@ -8,7 +8,7 @@
 
 断电接线，使用 3.3 V 串口。J1 的 1 脚 GND 接瑞莎 34 脚，3 脚 TX 接 33 脚 RX，4 脚 RX 接 32 脚 TX，2 脚悬空。电源按板上正负标记接 9–12.6 V。BSP 使用 `rk3568-uart5-m1` 和 [设备别名](../../bsp/zero3w/udev/72-microduck-bridge.rules)，对应 `/dev/ttyS5`。系统升级会保留已手动禁用的 overlay。
 
-使用本分支同一构建的 `microduck-bsp-zero3w`、`libmicroduck0`、`microduck-imu`、`microduck-tools`，网页与运控分别为 `microduck-view`、`microduck-control`。需要编译自己的程序时加装 `libmicroduck-dev`。新装 BSP 后重启，运行账号加入 `microduck` 组。控制服务保持默认禁用，只有操作员主动连接才启动舵机扫描。
+使用本分支同一构建的 `microduck-bsp-zero3w`、`libmicroduck0`、`microduck-imu`、`microduck-tools`，网页与关节标定工具分别为 `microduck-view`、`microduck-control`。需要编译自己的程序时加装 `libmicroduck-dev`。新装 BSP 后重启，运行账号加入 `microduck` 组。
 
 ```sh
 bridgectl version
@@ -29,7 +29,7 @@ bridgectl calibration
 
 ## 换到其他 Linux 主控板
 
-只需要 C++17、CMake、OpenSSL、zlib、minizip 和 json-c 的开发包。独立构建跳过瑞莎 BSP、运控模型、网页、音视频和 Python 工具。以下命令从仓库根目录执行。
+只需要 C++17、CMake、OpenSSL、zlib、minizip 和 json-c 的开发包。独立构建跳过瑞莎 BSP、网页、音视频和 Python 工具。以下命令从仓库根目录执行。
 
 ```sh
 cmake -S . -B build-bridge -DMICRODUCK_BRIDGE_ONLY=ON -DCMAKE_BUILD_TYPE=Release

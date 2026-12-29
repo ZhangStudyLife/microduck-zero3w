@@ -51,7 +51,6 @@ test -f /lib/udev/rules.d/72-microduck-bridge.rules
 tof_overlay=/boot/dtbo/tof-spi3-cs0.dtbo
 test -f "$tof_overlay"
 grep -Fq "$tof_overlay" /boot/extlinux/extlinux.conf
-test "$(systemctl --root=/ is-enabled microduck-control.service)" = disabled
 test -f /var/lib/microduck/control/joints.conf
 echo '# local calibration' >> /var/lib/microduck/control/joints.conf
 install_version() {
@@ -94,7 +93,6 @@ install_version "$new" --reinstall
 test -f "$tof_overlay.disabled"
 test ! -e "$tof_overlay"
 grep -Fx '# local calibration' /var/lib/microduck/control/joints.conf
-test "$(systemctl --root=/ is-enabled microduck-control.service)" = disabled
 test "$(systemctl --root=/ get-default)" = graphical.target
 test -f "$overlay.disabled"
 test ! -e "$overlay"
@@ -111,10 +109,10 @@ test -x /usr/bin/bridgectl
 test ! -e /usr/bin/s288ctl
 test ! -e /usr/bin/at32-imuctl
 test ! -e /boot/dtbo/s288-spi1-tx.dtbo
-robotctl --help | grep -Fq "joint status"
 bridgectl --help | grep -Fq "upgrade FILE.ota.zip"
 test -z "$(dpkg --audit)"
-for name in cam imu gamepad voice view control tof; do
+robotctl --help | grep -Fq "joint calibrate"
+for name in cam imu gamepad voice view tof; do
     unit=$(dpkg-query -L "microduck-$name" | grep "/microduck-$name.service$")
     read -r executable _ <<< "$(sed -n 's/^ExecStart=//p' "$unit")"
     echo "$name: $executable"
@@ -160,7 +158,6 @@ bash -c '
     check_comp tofctl wake tofctl wak
     check_comp fridayctl watch fridayctl wa
     check_comp fridayctl vad fridayctl va
-    check_comp robotctl right_ankle robotctl joint status right_a
     check_comp microduck-selftest --offline microduck-selftest --o
     check_comp microduck-asr-model cpu-paraformer microduck-asr-model cpu-p
     check_comp microduck-asr-model --mirror microduck-asr-model --m

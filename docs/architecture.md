@@ -14,7 +14,6 @@
 | `microduck-gamepad` | 读蓝牙手柄输入、发振动 | `gamepad/state.sock`、`state-1khz.sock`、`control.sock` |
 | `microduck-voice` | 本地语音唤醒 + 云端/离线识别 | `voice/fridayd.sock` |
 | `microduck-view` | 8080 端口网页调试台，汇总上面几个服务 | 监听 TCP `8080` |
-| `microduck-control` | 63astra 标定、MCU 关节控制和 ONNX 策略（默认关闭） | `control/control.sock`、`control/state.sock`、`control/command.sock`。首次连接用 `/run/microduck-astra.sock` |
 
 公共 C++ 头文件都在 `libs/*/include/microduck/`，所有 socket 和配置路径统一定义在 `libs/ipc/include/microduck/ipc/paths.hpp`。
 
@@ -27,8 +26,6 @@
 | `/etc/microduck/gamepad.conf` | 蓝牙手柄 MAC 地址（改完重启 `microduck-gamepad`） |
 | `/etc/microduck/voice.conf` | 语音唤醒和识别配置 |
 | `/etc/microduck/secrets.env` | 豆包 API 密钥，需手动创建（`root:root`，权限 `0600`） |
-| `/etc/microduck/63astra.conf` | 机身极性、IMU 和电气验收记录，缺省禁止带力 |
-| `/usr/share/microduck/control/` | 步行 ONNX、模型清单和初始关节定义 |
 | `/var/lib/microduck/control/joints.conf` | 舵机关节标定数据（升级软件不会覆盖） |
 | `/usr/share/microduck/models/voice/` | 默认自带的语音唤醒模型和唤醒词 |
 | `/usr/share/microduck/models/asr/` | VAD 模型和按需下载的离线识别模型 |
@@ -49,7 +46,8 @@
 | `microduck-bsp-zero3w` | 设备树 overlay、硬件脚本、udev、系统用户和基础配置 |
 | `libmicroduck0` / `libmicroduck-dev` | [MDB1](../libs/bridge/README.md)、S288、IMU、ToF、音频、语音的共享库和 C++ 开发头文件 |
 | `microduck-tools` | 底层命令行工具、板端自检 `microduck-selftest`、离线模型安装器 `microduck-asr-model` |
-| `microduck-cam` / `imu` / `gamepad` / `voice` / `view` / `control` | 对应的守护进程、systemd 服务和配套控制命令（`camctl`、`gamepadctl`、`fridayctl`、`robotctl`） |
+| `microduck-cam` / `imu` / `gamepad` / `voice` / `view` | 对应的守护进程、systemd 服务和配套控制命令（`camctl`、`gamepadctl`、`fridayctl`） |
+| `microduck-control` | 仅安装本机关节标定工具 `robotctl` 和初始标定配置，无后台服务 |
 | `microduck-tof` | `tofd`、`tofctl`、systemd 服务与默认配置 |
 | `microduck-speech-runtime` / `-dev` / `microduck-voice-models` / `microduck-asr-default` | 单独打包的 Sherpa-ONNX、ONNX Runtime 运行库、精简中英唤醒/VAD 与默认轻量离线 ASR 模型 |
 | `microduck-zero3w-full` | 一键安装上面全部内容的元包 |
