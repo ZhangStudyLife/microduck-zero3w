@@ -146,6 +146,16 @@ jobs:
           packaging/voice-models/build-deb.sh out/debs
           packaging/asr-default/build-deb.sh out/debs
           apt-get install -y --no-install-recommends ./out/debs/microduck-speech-runtime_*.deb ./out/debs/microduck-speech-runtime-dev_*.deb
+          # RK3566 no longer indexes these two identical Bookworm arm64 binaries.
+          mpp=https://radxa-repo.github.io/rk3588-bookworm/pool/main/m/mpp
+          for pkg in librockchip-mpp1 librockchip-mpp-dev; do
+            curl -fsSL --retry 2 --retry-all-errors "$mpp/${pkg}_1.5.0-1_arm64.deb" -o "/tmp/$pkg.deb"
+          done
+          sha256sum -c - <<'EOF'
+          6a00cd23eb8ac59bc0e338ad0f88d61757a16c95d183b2983c86535e2a0fd378  /tmp/librockchip-mpp1.deb
+          f0edadc4a295cbf7e08fd9f46bea5954d4a129e0efe309ebb3e7f1f267c861c0  /tmp/librockchip-mpp-dev.deb
+          EOF
+          apt-get install -y --no-install-recommends /tmp/librockchip-mpp1.deb /tmp/librockchip-mpp-dev.deb
           apt-get build-dep -y --no-install-recommends .
 
       - name: Strict diagnostic build and sanitized CTest
