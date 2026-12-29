@@ -1,6 +1,6 @@
 # MicroDuck Zero 3W
 
-MicroDuck 在 **Radxa Zero 3W**（RK3566，Debian 12 Bookworm arm64）上的板端软件集合，包含摄像头、IMU、蓝牙手柄、语音、舵机控制和网页调试台。
+MicroDuck 在 **Radxa Zero 3W**（RK3566，Debian 12 Bookworm arm64）上的板端软件集合，包含摄像头、IMU、蓝牙手柄、语音、舵机标定和网页调试台。
 
 ## 安装与升级
 
@@ -28,12 +28,8 @@ sudo sh -c 'install -d -m 0755 /etc/apt/keyrings && curl -fsSL https://zhangstud
   ```sh
   sudo microduck-asr-model vad-paraformer
   ```
-- **启用舵机控制（需要时再开）**：为避免一开机就接管电机总线，舵机服务默认是关着的。准备好再手动启动：
-  ```sh
-  sudo systemctl enable --now microduck-control
-  ```
 
-> 装好之后，所有命令行工具（`camctl`、`gamepadctl`、`robotctl`、`fridayctl` 等）都自带 bash Tab 补全。
+> 装好之后，所有命令行工具（`camctl`、`gamepadctl`、`fridayctl` 等）都自带 bash Tab 补全。
 
 ## 板端服务一览
 
@@ -45,7 +41,7 @@ sudo sh -c 'install -d -m 0755 /etc/apt/keyrings && curl -fsSL https://zhangstud
 | `microduck-gamepad` | 蓝牙手柄读取与振动 | 是 | [蓝牙手柄](daemons/gamepad/README.md) |
 | `microduck-voice` | 本地语音唤醒与识别 | 是 | [语音服务](daemons/voice/README.md) |
 | `microduck-view` | 8080 端口网页调试台 | 是 | [网页调试台](daemons/view/README.md) |
-| `microduck-control` | S288 舵机总线与关节控制 | 否（手动启用） | [舵机控制](daemons/control/README.md) |
+| `microduck-control` | S288 关节标定 | 无后台服务 | [标定](tools/calibration/README.md) |
 
 ## 更多文档
 

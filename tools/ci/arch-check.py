@@ -8,7 +8,6 @@ import re
 import shutil
 import subprocess
 import tempfile
-from fnmatch import fnmatchcase
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -82,19 +81,6 @@ def check_systemd(root):
             if not (root / dependency).is_file():
                 errors.append(f"{dependency}: missing counterpart to {unit.as_posix()}")
 
-    preset = Path("daemons/control/50-microduck-control.preset")
-    service = "microduck-control.service"
-    if not (root / preset).is_file():
-        errors.append(f"{preset.as_posix()}: missing control preset")
-        return errors
-    entries = [line.split() for line in read(root, preset).splitlines()]
-    first_match = next(
-        (entry[0] for entry in entries if len(entry) >= 2 and entry[0] in {"enable", "disable", "ignore"}
-         and fnmatchcase(service, entry[1])),
-        None,
-    )
-    if ["disable", service] not in entries or first_match != "disable":
-        errors.append(f"{preset.as_posix()}: requires effective 'disable {service}'")
     return errors
 
 
@@ -112,8 +98,6 @@ def check_sockets(root):
     errors = [f"{SELFTEST.as_posix()}: missing @{name}@ declared in {PATHS.as_posix()}"
               for name, _ in declarations if f"@{name}@" not in placeholders]
     registered = {value for _, value in declarations}
-    # robotd.cpp and robotctl combine the RUNTIME_DIRECTORY fallback /run/microduck/control
-    # with control.sock. That override contains no hard-coded absolute socket filename.
     socket_literal = re.compile(r"""["'](/run/microduck/[^"'\s]+\.sock)["']""")
     for directory in ("libs", "daemons"):
         for path in sorted((root / directory).rglob("*")):
@@ -152,7 +136,7 @@ def completion_files(root):
 
 
 def check_completions(root):
-    cmake_files = [root / "CMakeLists.txt", *(root / "daemons").glob("*/CMakeLists.txt"),
+    cmake_files = [root / "CMakeLists.txt", root / "tools/calibration/CMakeLists.txt", *(root / "daemons").glob("*/CMakeLists.txt"),
                    *(root / "libs").glob("*/CMakeLists.txt")]
     installed = set()
     for path in sorted(cmake_files):

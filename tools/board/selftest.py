@@ -134,15 +134,6 @@ def main():
     units = [f"microduck-{name}.service" for name in ("cam", "imu", "gamepad", "voice", "view", "tof")]
     for unit in [*units, "aic8800-bt-nosniff.service"]:
         check(unit, lambda u=unit: command("systemctl", "is-active", u) == "active")
-    control = "microduck-control.service"
-    mode = check(f"{control} installed", lambda: command("systemctl", "show", "-p", "UnitFileState", "--value", control))
-    if mode == "disabled":
-        print(f"SKIP {control} (disabled by default)")
-    elif mode:
-        check(f"{control} enabled and active",
-              lambda: mode in ("enabled", "enabled-runtime") and command("systemctl", "is-active", control) == "active")
-        path = Path("/run/microduck/control/control.sock")
-        check(str(path), path.is_socket)
     for path in ("@CAM_STATE_SOCK@", "@CAM_CONTROL_SOCK@", "@CAM_STREAM_SOCK@", "@CAM_WARM_SOCK@", "@IMU_STATE_SOCK@",
                  "@IMU_FAST_SOCK@", "@IMU_CONTROL_SOCK@", "@GAMEPAD_STATE_SOCK@", "@GAMEPAD_FAST_SOCK@",
                  "@GAMEPAD_CONTROL_SOCK@", "@VOICE_SOCK@", "@TOF_STATE_SOCK@", "@TOF_FAST_SOCK@", "@TOF_CONTROL_SOCK@"):

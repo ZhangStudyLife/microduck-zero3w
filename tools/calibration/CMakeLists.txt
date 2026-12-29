@@ -1,0 +1,5 @@
+add_executable(robotctl robotctl.cpp)
+target_link_libraries(robotctl PRIVATE microduck_s288)
+install(TARGETS robotctl RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+install(FILES joints.conf DESTINATION ${CMAKE_INSTALL_DATADIR}/microduck/control)
+install(FILES "${PROJECT_SOURCE_DIR}/tools/completions/robotctl" DESTINATION "${bash_completion_dir}")
