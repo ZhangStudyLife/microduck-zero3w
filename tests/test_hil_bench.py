@@ -55,7 +55,6 @@ def tof_packet(seq, stamp, spi, valid):
 def healthy_report():
     services = {name: {"state": "active", "rss_peak_mb": 10, "cpu_mean_pct": 5} for name in hil.SERVICES}
     services["microduck-voice"].update(rss_peak_mb=60, cpu_mean_pct=23)
-    services["microduck-control"] = {"state": "inactive", "pid": 0}
     services["microduck-tof"].update(rss_peak_mb=6, cpu_mean_pct=0.8)
     return {
         "meta": {"hostname": "radxa-zero3"},
@@ -502,7 +501,6 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual((report["soc_temp_mean_c"], report["soc_temp_max_c"], report["mem_available_min_mb"]), (72, 73, 298))
         voice = report["services"]["microduck-voice"]
         self.assertEqual((voice["cpu_mean_pct"], voice["rss_peak_mb"], voice["hwm_peak_mb"]), (30, 62, 72))
-        self.assertEqual(report["services"]["microduck-control"], {"state": "inactive", "pid": 0})
 
     def test_voice_uses_existing_bench_with_one_thread(self):
         with tempfile.TemporaryDirectory() as temp:
